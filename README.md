@@ -2,7 +2,7 @@ BEE: CROP DOCTOR FOR NIGERIAN FARMERS
 
 BEE helps a farmer find out what is wrong with a crop and what to do about it.
 
-Live app: Botanical-Edgge1.vercel.app
+Live app: Botanical-Edge-Engine1.vercel.app
 
 
 THE PROBLEM
