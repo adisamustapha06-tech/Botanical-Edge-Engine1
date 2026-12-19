@@ -1,0 +1,506 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'adisamustapha06@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidLanguage(lang) {
+      return lang is string && (lang == 'EN' || lang == 'YO' || lang == 'IG' || lang == 'HA');
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'phone', 'email', 'language',
+          'farmLocation', 'farmSize', 'familyFarm',
+          'syncWifiOnly', 'privacyAccepted', 'privacyAcceptedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'phone', 'email', 'language',
+          'farmLocation', 'farmSize', 'familyFarm',
+          'syncWifiOnly', 'accountRole', 'privacyAccepted', 'privacyAcceptedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.name is string && data.name.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.email is string && data.email.size() <= 180 &&
+        isValidLanguage(data.language) &&
+        data.farmLocation is string && data.farmLocation.size() <= 200 &&
+        data.farmSize is string && data.farmSize.size() <= 80 &&
+        data.familyFarm is bool &&
+        data.syncWifiOnly is bool &&
+        (!('accountRole' in data) || (data.accountRole is string && (data.accountRole == 'FARMER' || data.accountRole == 'BUYER'))) &&
+        data.privacyAccepted is bool &&
+        data.privacyAcceptedAt is string && data.privacyAcceptedAt.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSyncRecord(data, userId, docId) {
+      return data.keys().hasAll([
+          'ownerId', 'recordId', 'payload', 'clientUpdatedAt',
+          'deleted', 'photoOmittedForCloud', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'recordId', 'payload', 'clientUpdatedAt',
+          'deleted', 'photoOmittedForCloud', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.recordId is string &&
+        data.recordId == docId &&
+        isValidId(data.recordId) &&
+        data.payload is map &&
+        data.payload.size() <= 120 &&
+        data.clientUpdatedAt is number &&
+        data.clientUpdatedAt > 0 &&
+        data.deleted is bool &&
+        data.photoOmittedForCloud is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBuyerProfile(data, buyerId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'businessName', 'buyerType', 'state', 'lga',
+          'areasServed', 'phone', 'cropsWanted', 'quantityNeeded',
+          'qualityWanted', 'verified', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'businessName', 'buyerType', 'state', 'lga',
+          'areasServed', 'phone', 'cropsWanted', 'quantityNeeded',
+          'qualityWanted', 'verified', 'verifiedAt', 'adminNote',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == buyerId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 160 &&
+        data.buyerType is string && data.buyerType.size() <= 60 &&
+        data.state is string && data.state.size() <= 80 &&
+        data.lga is string && data.lga.size() <= 80 &&
+        data.areasServed is string && data.areasServed.size() <= 240 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.cropsWanted is list && data.cropsWanted.size() <= 20 &&
+        data.quantityNeeded is string && data.quantityNeeded.size() <= 80 &&
+        data.qualityWanted is string && data.qualityWanted.size() <= 40 &&
+        data.verified is bool &&
+        (!('verifiedAt' in data) || (data.verifiedAt is string && data.verifiedAt.size() <= 40)) &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBuyRequest(data, requestId) {
+      return data.keys().hasAll([
+          'ownerId', 'requestId', 'businessName', 'buyerType', 'buyerVerified',
+          'buyerPhone', 'crop', 'quantity', 'unit', 'quality', 'state', 'lga',
+          'deliveryArea', 'neededByDate', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'requestId', 'businessName', 'buyerType', 'buyerVerified',
+          'buyerPhone', 'crop', 'quantity', 'unit', 'quality', 'state', 'lga',
+          'deliveryArea', 'priceOfferedNgn', 'neededByDate', 'notes', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.requestId is string &&
+        data.requestId == requestId &&
+        data.businessName is string && data.businessName.size() <= 160 &&
+        data.buyerType is string && data.buyerType.size() <= 60 &&
+        data.buyerVerified is bool &&
+        data.buyerPhone is string && data.buyerPhone.size() <= 40 &&
+        data.crop is string && data.crop.size() >= 1 && data.crop.size() <= 80 &&
+        data.quantity is number && data.quantity > 0 &&
+        data.unit is string && data.unit.size() <= 30 &&
+        data.quality is string && data.quality.size() <= 40 &&
+        data.state is string && data.state.size() <= 80 &&
+        data.lga is string && data.lga.size() <= 80 &&
+        data.deliveryArea is string && data.deliveryArea.size() <= 180 &&
+        (!('priceOfferedNgn' in data) || (data.priceOfferedNgn is number && data.priceOfferedNgn >= 0)) &&
+        data.neededByDate is string && data.neededByDate.size() <= 30 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+        data.status is string && (data.status == 'open' || data.status == 'closed') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicListing(data, listingId) {
+      return data.keys().hasAll([
+          'ownerId', 'listingId', 'farmerLabel', 'crop', 'quantity', 'unit',
+          'quality', 'harvestDate', 'state', 'lga', 'community',
+          'contactShared', 'contactPhone', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'listingId', 'farmerLabel', 'crop', 'quantity', 'unit',
+          'quality', 'harvestDate', 'state', 'lga', 'community',
+          'askingPriceNgn', 'healthNote', 'contactShared', 'contactPhone',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.listingId is string &&
+        data.listingId == listingId &&
+        data.farmerLabel is string && data.farmerLabel.size() <= 120 &&
+        data.crop is string && data.crop.size() >= 1 && data.crop.size() <= 80 &&
+        data.quantity is number && data.quantity > 0 &&
+        data.unit is string && data.unit.size() <= 30 &&
+        data.quality is string && data.quality.size() <= 40 &&
+        data.harvestDate is string && data.harvestDate.size() <= 30 &&
+        data.state is string && data.state.size() <= 80 &&
+        data.lga is string && data.lga.size() <= 80 &&
+        data.community is string && data.community.size() <= 120 &&
+        (!('askingPriceNgn' in data) || (data.askingPriceNgn is number && data.askingPriceNgn >= 0)) &&
+        (!('healthNote' in data) || (data.healthNote is string && data.healthNote.size() <= 240)) &&
+        data.contactShared is bool &&
+        data.contactPhone is string && data.contactPhone.size() <= 40 &&
+        (data.contactShared == true || data.contactPhone == '') &&
+        data.status is string && (data.status == 'open' || data.status == 'sold' || data.status == 'withdrawn') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, userId, notifId) {
+      return data.keys().hasAll([
+          'notifId', 'senderId', 'recipientId', 'kind', 'title', 'body',
+          'read', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'notifId', 'senderId', 'recipientId', 'kind', 'title', 'body',
+          'crop', 'location', 'contactPhone', 'read', 'createdAt'
+        ]) &&
+        data.notifId is string && data.notifId == notifId &&
+        data.senderId is string && data.senderId == request.auth.uid &&
+        data.recipientId is string && data.recipientId == userId &&
+        data.kind is string && (
+          data.kind == 'BUYER_MATCH' ||
+          data.kind == 'LISTING_MATCH' ||
+          data.kind == 'BUYER_VERIFIED' ||
+          data.kind == 'BUYER_REVOKED'
+        ) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 400 &&
+        (!('crop' in data) || (data.crop is string && data.crop.size() <= 80)) &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 160)) &&
+        (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40)) &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // --- User Account Profile (PII isolated to owner only; no plan/usage fields allowed) ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'phone', 'email', 'language',
+          'farmLocation', 'farmSize', 'familyFarm',
+          'syncWifiOnly', 'accountRole', 'privacyAccepted', 'privacyAcceptedAt',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- Server-Only Plan, Expiry Date & Usage Counters ---
+      match /billing/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if false;
+        allow create, update, delete: if false;
+      }
+
+      // --- In-App Match & Verification Notifications ---
+      match /notifications/{notifId} {
+        allow get: if isOwner(userId) && isValidId(notifId);
+        allow list: if isOwner(userId) && existing().recipientId == request.auth.uid;
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(notifId) &&
+          isValidNotification(incoming(), userId, notifId) &&
+          incoming().read == false &&
+          incoming().createdAt == request.time &&
+          (
+            (incoming().kind != 'BUYER_VERIFIED' && incoming().kind != 'BUYER_REVOKED') ||
+            isAdmin()
+          );
+        allow update: if isOwner(userId) &&
+          isValidId(notifId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']) &&
+          incoming().read is bool;
+        allow delete: if isOwner(userId) && isValidId(notifId);
+      }
+
+      // --- Owner-Private Synced Collections ---
+      match /scans/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().recordId == existing().recordId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'payload', 'clientUpdatedAt', 'deleted', 'photoOmittedForCloud', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      match /cropRecords/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().recordId == existing().recordId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'payload', 'clientUpdatedAt', 'deleted', 'photoOmittedForCloud', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      match /farms/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().recordId == existing().recordId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'payload', 'clientUpdatedAt', 'deleted', 'photoOmittedForCloud', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      match /workers/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().recordId == existing().recordId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'payload', 'clientUpdatedAt', 'deleted', 'photoOmittedForCloud', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      match /listings/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().recordId == existing().recordId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'payload', 'clientUpdatedAt', 'deleted', 'photoOmittedForCloud', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      match /state/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidSyncRecord(incoming(), userId, recordId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().recordId == existing().recordId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'payload', 'clientUpdatedAt', 'deleted', 'photoOmittedForCloud', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+    }
+
+    // --- Buyers Directory (verification badge strictly admin-controlled) ---
+    match /buyers/{buyerId} {
+      allow get: if isSignedIn() && isValidId(buyerId);
+      allow list: if isSignedIn();
+
+      allow create: if isOwner(buyerId) &&
+        isValidId(buyerId) &&
+        isValidBuyerProfile(incoming(), buyerId) &&
+        incoming().verified == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(buyerId) &&
+        isValidBuyerProfile(incoming(), buyerId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isOwner(buyerId) &&
+            incoming().verified == existing().verified &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'businessName', 'buyerType', 'state', 'lga',
+              'areasServed', 'phone', 'cropsWanted', 'quantityNeeded',
+              'qualityWanted', 'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'verified', 'verifiedAt', 'adminNote', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if (isOwner(buyerId) || isAdmin()) && isValidId(buyerId);
+    }
+
+    // --- Open Buy Requests posted by buyers ---
+    match /buyRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+        isValidId(requestId) &&
+        isValidBuyRequest(incoming(), requestId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().buyerVerified == false ||
+          (exists(/databases/$(database)/documents/buyers/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/buyers/$(request.auth.uid)).data.verified == true)
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(requestId) &&
+        existing().ownerId == request.auth.uid &&
+        isValidBuyRequest(incoming(), requestId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().requestId == existing().requestId &&
+        incoming().buyerVerified == existing().buyerVerified &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isSignedIn() &&
+        isValidId(requestId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // --- Shared Harvest Listing Summaries (phone hidden unless farmer shares contact) ---
+    match /publicListings/{listingId} {
+      allow get: if isSignedIn() && isValidId(listingId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+        isValidId(listingId) &&
+        isValidPublicListing(incoming(), listingId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(listingId) &&
+        existing().ownerId == request.auth.uid &&
+        isValidPublicListing(incoming(), listingId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().listingId == existing().listingId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isSignedIn() &&
+        isValidId(listingId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+    }
+  }
+}

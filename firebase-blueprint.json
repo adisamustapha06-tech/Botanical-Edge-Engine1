@@ -1,0 +1,347 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile stored strictly under the owning Firebase UID. Plan, expiry, and usage counters are isolated in billing/status and never writable here.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "language": {
+          "type": "string",
+          "enum": ["EN", "YO", "IG", "HA"]
+        },
+        "farmLocation": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "farmSize": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "familyFarm": {
+          "type": "boolean"
+        },
+        "syncWifiOnly": {
+          "type": "boolean"
+        },
+        "accountRole": {
+          "type": "string",
+          "enum": ["FARMER", "BUYER"]
+        },
+        "privacyAccepted": {
+          "type": "boolean"
+        },
+        "privacyAcceptedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "phone",
+        "email",
+        "language",
+        "farmLocation",
+        "farmSize",
+        "familyFarm",
+        "syncWifiOnly",
+        "privacyAccepted",
+        "privacyAcceptedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BillingStatus": {
+      "title": "BillingStatus",
+      "description": "Server-only plan, expiry date, and usage counters per account. Readable by owner; strictly non-writable by client SDK.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["FREE", "PRO"]
+        },
+        "planExpiresAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "weeklyScanCount": {
+          "type": "number"
+        },
+        "weeklyScanWeekStart": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "weeklyScanResetAt": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "cropRecordsUsed": {
+          "type": "number"
+        },
+        "farmRecordsUsed": {
+          "type": "number"
+        },
+        "familyAllowanceEnabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "plan",
+        "weeklyScanCount",
+        "weeklyScanWeekStart",
+        "weeklyScanResetAt",
+        "cropRecordsUsed",
+        "farmRecordsUsed",
+        "familyAllowanceEnabled",
+        "updatedAt"
+      ]
+    },
+    "SyncRecord": {
+      "title": "SyncRecord",
+      "description": "Owner-private synced record wrapper supporting newest-write-wins merge across devices and offline-first cloud backup.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recordId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "payload": {
+          "type": "object"
+        },
+        "clientUpdatedAt": {
+          "type": "number"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "photoOmittedForCloud": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "recordId",
+        "payload",
+        "clientUpdatedAt",
+        "deleted",
+        "photoOmittedForCloud",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BuyerProfile": {
+      "title": "BuyerProfile",
+      "description": "Business profile for harvest buyers. The verified flag is strictly admin-controlled.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "buyerType": { "type": "string", "maxLength": 60 },
+        "state": { "type": "string", "maxLength": 80 },
+        "lga": { "type": "string", "maxLength": 80 },
+        "areasServed": { "type": "string", "maxLength": 240 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "cropsWanted": { "type": "array", "maxItems": 20 },
+        "quantityNeeded": { "type": "string", "maxLength": 80 },
+        "qualityWanted": { "type": "string", "maxLength": 40 },
+        "verified": { "type": "boolean" },
+        "verifiedAt": { "type": "string", "maxLength": 40 },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "name", "businessName", "buyerType", "state", "lga",
+        "areasServed", "phone", "cropsWanted", "quantityNeeded",
+        "qualityWanted", "verified", "createdAt", "updatedAt"
+      ]
+    },
+    "BuyRequest": {
+      "title": "BuyRequest",
+      "description": "Open buy request posted by a buyer account for automatic matching against farmer harvest listings.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "maxLength": 160 },
+        "buyerType": { "type": "string", "maxLength": 60 },
+        "buyerVerified": { "type": "boolean" },
+        "buyerPhone": { "type": "string", "maxLength": 40 },
+        "crop": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 30 },
+        "quality": { "type": "string", "maxLength": 40 },
+        "state": { "type": "string", "maxLength": 80 },
+        "lga": { "type": "string", "maxLength": 80 },
+        "deliveryArea": { "type": "string", "maxLength": 180 },
+        "priceOfferedNgn": { "type": "number" },
+        "neededByDate": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "requestId", "businessName", "buyerType", "buyerVerified",
+        "buyerPhone", "crop", "quantity", "unit", "quality", "state", "lga",
+        "deliveryArea", "neededByDate", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "PublicHarvestListing": {
+      "title": "PublicHarvestListing",
+      "description": "Shared harvest listing summary visible to signed-in buyers for matching. Phone number stays blank until the farmer explicitly shares contact.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "listingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmerLabel": { "type": "string", "maxLength": 120 },
+        "crop": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 30 },
+        "quality": { "type": "string", "maxLength": 40 },
+        "harvestDate": { "type": "string", "maxLength": 30 },
+        "state": { "type": "string", "maxLength": 80 },
+        "lga": { "type": "string", "maxLength": 80 },
+        "community": { "type": "string", "maxLength": 120 },
+        "askingPriceNgn": { "type": "number" },
+        "healthNote": { "type": "string", "maxLength": 240 },
+        "contactShared": { "type": "boolean" },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["open", "sold", "withdrawn"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "listingId", "farmerLabel", "crop", "quantity", "unit",
+        "quality", "harvestDate", "state", "lga", "community",
+        "contactShared", "contactPhone", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "MatchNotification": {
+      "title": "MatchNotification",
+      "description": "In-app notification delivered to a farmer or buyer when a listing or buy request matches automatically.",
+      "type": "object",
+      "properties": {
+        "notifId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["BUYER_MATCH", "LISTING_MATCH", "BUYER_VERIFIED", "BUYER_REVOKED"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "crop": { "type": "string", "maxLength": 80 },
+        "location": { "type": "string", "maxLength": 160 },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "notifId", "senderId", "recipientId", "kind", "title", "body",
+        "read", "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/billing/{docId}": {
+      "schema": { "$ref": "#/entities/BillingStatus" },
+      "description": "Server-only account plan, expiry date, and usage counters (read-only for owning user)."
+    },
+    "/users/{userId}/scans/{recordId}": {
+      "schema": { "$ref": "#/entities/SyncRecord" },
+      "description": "Synced crop leaf scans and diagnoses with compressed thumbnails."
+    },
+    "/users/{userId}/cropRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/SyncRecord" },
+      "description": "Synced Crop Record dossiers including activities, check-ins, treatments, and harvests."
+    },
+    "/users/{userId}/farms/{recordId}": {
+      "schema": { "$ref": "#/entities/SyncRecord" },
+      "description": "Synced Farm Map profiles and sector layouts."
+    },
+    "/users/{userId}/workers/{recordId}": {
+      "schema": { "$ref": "#/entities/SyncRecord" },
+      "description": "Synced farm team workers."
+    },
+    "/users/{userId}/listings/{recordId}": {
+      "schema": { "$ref": "#/entities/SyncRecord" },
+      "description": "Synced Sell My Harvest listings (private backup)."
+    },
+    "/users/{userId}/state/{recordId}": {
+      "schema": { "$ref": "#/entities/SyncRecord" },
+      "description": "Synced singleton state documents (farm_records, settings, glossary, harvest_extras, feedback)."
+    },
+    "/users/{userId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/MatchNotification" },
+      "description": "In-app match and verification notifications."
+    },
+    "/buyers/{buyerId}": {
+      "schema": { "$ref": "#/entities/BuyerProfile" },
+      "description": "Registered buyer profiles with admin-gated verification badge."
+    },
+    "/buyRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/BuyRequest" },
+      "description": "Open buy requests posted by buyers for automatic farmer matching."
+    },
+    "/publicListings/{listingId}": {
+      "schema": { "$ref": "#/entities/PublicHarvestListing" },
+      "description": "Public summary of farmer harvest listings without phone number unless shared."
+    }
+  }
+}

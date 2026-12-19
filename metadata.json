@@ -1,0 +1,6 @@
+{
+  "name": "Meridian",
+  "description": "AI-powered software, dependency, and security code scanner.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
