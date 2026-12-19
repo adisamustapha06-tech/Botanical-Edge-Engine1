@@ -16,7 +16,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const VISION_MODEL = "gemini-4-hydrogen";
+const VISION_MODEL = "gemini-helium";
+const VISION_FALLBACK_MODEL = "gemini-3.5-flash-lite";
 const TRANSCRIBE_MODEL = "gemini-3.5-transcribe";
 const TTS_MODEL = "gemini-3.8-flash-lite-tts";
 
@@ -181,13 +182,68 @@ const DIAGNOSIS_SCHEMA = {
   ],
 };
 
+function stripCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenced) return fenced[1].trim();
+  return trimmed
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
+}
+
+function parseJsonSafely<T>(rawText: string): T {
+  const cleaned = stripCodeFences(rawText);
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1)) as T;
+    }
+    throw new Error(
+      `Model returned unreadable JSON. First 200 chars: ${cleaned.slice(0, 200)}`
+    );
+  }
+}
+
+async function createInteractionWithFallback(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI["interactions"]["create"]>[0]
+) {
+  try {
+    return await ai.interactions.create({
+      ...params,
+      model: VISION_MODEL,
+    });
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    const shouldFallback =
+      raw.includes("429") ||
+      raw.includes("RESOURCE_EXHAUSTED") ||
+      raw.includes("503") ||
+      raw.includes("404") ||
+      raw.includes("NOT_FOUND");
+    if (!shouldFallback) throw err;
+    console.warn(
+      `[BEE API Fallback] ${VISION_MODEL} failed (${raw.slice(0, 140)}). Retrying with ${VISION_FALLBACK_MODEL}.`
+    );
+    return await ai.interactions.create({
+      ...params,
+      model: VISION_FALLBACK_MODEL,
+    });
+  }
+}
+
 function formatApiError(err: unknown): { status: number; message: string } {
   console.error("[BEE API Error]", err);
   const raw = err instanceof Error ? err.message : String(err);
+  const snippet = raw.replace(/\s+/g, " ").slice(0, 200);
   if (raw.includes("GEMINI_API_KEY") || raw.toLowerCase().includes("api key not set")) {
     return {
       status: 500,
-      message: "No API key configured. Please add GEMINI_API_KEY in the app settings.",
+      message: "No API key configured. Please add GEMINI_API_KEY in Settings > Secrets.",
     };
   }
   if (
@@ -197,33 +253,42 @@ function formatApiError(err: unknown): { status: number; message: string } {
   ) {
     return {
       status: 403,
-      message: "API key was rejected. Check GEMINI_API_KEY in the app settings.",
+      message: `API key was rejected (HTTP 403). Check GEMINI_API_KEY in Settings > Secrets. Details: ${snippet}`,
     };
   }
   if (raw.includes("RESOURCE_EXHAUSTED") || raw.includes("429")) {
     return {
       status: 429,
-      message: "Too many scans right now. Please wait a moment and try again.",
+      message: `Rate limit reached (HTTP 429). Please wait a moment and try again. Details: ${snippet}`,
     };
   }
   if (raw.includes("404") || raw.includes("NOT_FOUND")) {
     return {
       status: 404,
-      message: "The scanning model could not be reached right now.",
+      message: `Gemini model not found (HTTP 404). Details: ${snippet}`,
     };
   }
   if (raw.toLowerCase().includes("fetch") || raw.toLowerCase().includes("network") || raw.toLowerCase().includes("enotfound")) {
     return {
       status: 503,
-      message: "No internet connection to reach the scanning service.",
+      message: `No internet connection to reach Gemini. Details: ${snippet}`,
     };
   }
-  return { status: 500, message: raw || "API error while scanning image." };
+  return { status: 500, message: snippet || "API error while scanning image." };
 }
 
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: "14mb" }));
+
+  app.get("/api/health", (_req, res) => {
+    res.json({
+      ok: true,
+      model: VISION_MODEL,
+      fallbackModel: VISION_FALLBACK_MODEL,
+      hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+    });
+  });
 
 
   app.post("/api/scan-leaf", async (req, res) => {
@@ -300,7 +365,7 @@ async function createServer() {
         "Return the structured JSON diagnosis.",
       ].join("\n");
 
-      const interaction = await ai.interactions.create({
+      const interaction = await createInteractionWithFallback(ai, {
         model: VISION_MODEL,
         system_instruction: systemInstruction,
         input: [
@@ -325,7 +390,7 @@ async function createServer() {
         store: false,
       });
 
-      const rawText = interaction.output_text?.trim();
+      const rawText = (interaction as { output_text?: string }).output_text?.trim();
       if (!rawText) {
         res.status(502).json({
           error: "Vision model returned an empty response. Please retake or retry.",
@@ -333,13 +398,13 @@ async function createServer() {
         return;
       }
 
-      const diagnosis = JSON.parse(rawText) as ScanDiagnosis;
+      const diagnosis = parseJsonSafely<ScanDiagnosis>(rawText);
 
       let recoveryOutcome: RecoveryOutcome | undefined;
       let recoveryNote: string | undefined;
 
       if (body.previousDiagnosis && !diagnosis.is_unclear) {
-        const cmpInteraction = await ai.interactions.create({
+        const cmpInteraction = await createInteractionWithFallback(ai, {
           model: VISION_MODEL,
           system_instruction: [
             `Compare the previous crop diagnosis before treatment with the new rescan diagnosis after treatment. Classify outcome as exactly one of: 'Recovered', 'Improving', or 'Not improving'. Write a short 1-2 sentence explanation in ${targetLangStyle}`,
@@ -378,12 +443,12 @@ async function createServer() {
           store: false,
         });
 
-        const cmpRaw = cmpInteraction.output_text?.trim();
+        const cmpRaw = (cmpInteraction as { output_text?: string }).output_text?.trim();
         if (cmpRaw) {
-          const parsedCmp = JSON.parse(cmpRaw) as {
+          const parsedCmp = parseJsonSafely<{
             outcome: RecoveryOutcome;
             note: string;
-          };
+          }>(cmpRaw);
           recoveryOutcome = parsedCmp.outcome;
           recoveryNote = parsedCmp.note;
         }
@@ -411,7 +476,7 @@ async function createServer() {
       const glossaryBlock = formatGlossaryBlock(body.glossary);
       const ai = getAiClient();
 
-      const interaction = await ai.interactions.create({
+      const interaction = await createInteractionWithFallback(ai, {
         model: VISION_MODEL,
         system_instruction: [
           `Rewrite all human-readable text fields in this Nigerian crop diagnosis JSON in ${targetStyle}`,
@@ -428,13 +493,13 @@ async function createServer() {
         store: false,
       });
 
-      const rawText = interaction.output_text?.trim();
+      const rawText = (interaction as { output_text?: string }).output_text?.trim();
       if (!rawText) {
         res.status(502).json({ error: "Empty translation response." });
         return;
       }
 
-      res.json({ diagnosis: JSON.parse(rawText) });
+      res.json({ diagnosis: parseJsonSafely<ScanDiagnosis>(rawText) });
     } catch (err) {
       const mapped = formatApiError(err);
       res.status(mapped.status).json({ error: mapped.message });
@@ -461,7 +526,7 @@ async function createServer() {
       const glossaryBlock = formatGlossaryBlock(body.glossary);
       const ai = getAiClient();
 
-      const interaction = await ai.interactions.create({
+      const interaction = await createInteractionWithFallback(ai, {
         model: VISION_MODEL,
         system_instruction: [
           `Explain this crop diagnosis and treatment very simply to a Nigerian farmer in ${targetStyle}`,
@@ -480,7 +545,9 @@ async function createServer() {
       });
 
       res.json({
-        simpleText: interaction.output_text?.trim() || "Unable to simplify result.",
+        simpleText:
+          (interaction as { output_text?: string }).output_text?.trim() ||
+          "Unable to simplify result.",
       });
     } catch (err) {
       const mapped = formatApiError(err);
@@ -573,7 +640,7 @@ async function createServer() {
         recentConversation: (body.history ?? []).slice(-6),
       });
 
-      const interaction = await ai.interactions.create({
+      const interaction = await createInteractionWithFallback(ai, {
         model: VISION_MODEL,
         system_instruction: systemInstruction,
         input: prompt,
@@ -596,13 +663,13 @@ async function createServer() {
         store: false,
       });
 
-      const raw = interaction.output_text?.trim();
+      const raw = (interaction as { output_text?: string }).output_text?.trim();
       if (!raw) {
         res.status(502).json({ error: "BEE did not return a response." });
         return;
       }
 
-      res.json(JSON.parse(raw));
+      res.json(parseJsonSafely(raw));
     } catch (err) {
       const mapped = formatApiError(err);
       res.status(mapped.status).json({ error: mapped.message });

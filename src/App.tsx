@@ -1123,36 +1123,109 @@ export default function App() {
       recoveryOutcome?: RecoveryOutcome;
       recoveryNote?: string;
     }> => {
-      const response = await fetch("/api/scan-leaf", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          imageBase64: params.imageBase64,
-          mimeType: params.mimeType,
-          cropSelected: params.crop,
-          sectorId: params.sector,
-          language: params.lang,
-          glossary: getGlossaryForLanguage(glossary, params.lang),
-          previousDiagnosis: params.previousDiagnosis,
-        }),
-      });
-      let data: Record<string, unknown> = {};
+      const endpoint = "/api/scan-leaf";
+      let response: Response;
       try {
-        data = (await response.json()) as Record<string, unknown>;
+        response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            imageBase64: params.imageBase64,
+            mimeType: params.mimeType,
+            cropSelected: params.crop,
+            sectorId: params.sector,
+            language: params.lang,
+            glossary: getGlossaryForLanguage(glossary, params.lang),
+            previousDiagnosis: params.previousDiagnosis,
+          }),
+        });
+      } catch (networkErr) {
+        const msg = networkErr instanceof Error ? networkErr.message : String(networkErr);
+        throw new Error(`Network error calling ${endpoint}: ${msg.slice(0, 200)}`);
+      }
+
+      const rawText = await response.text();
+      const snippet = rawText.replace(/\s+/g, " ").trim().slice(0, 200) || "(empty response body)";
+      const cleaned = rawText
+        .trim()
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/, "")
+        .trim();
+
+      let data: Record<string, unknown> | null = null;
+      try {
+        const parsed = JSON.parse(cleaned) as unknown;
+        if (parsed && typeof parsed === "object") {
+          data = parsed as Record<string, unknown>;
+        }
       } catch {
+        data = null;
+      }
+
+      if (!response.ok) {
+        const serverErr =
+          data && typeof data.error === "string" && data.error ? data.error : null;
         throw new Error(
-          `Server returned an unreadable response (HTTP ${response.status}).`
+          `HTTP ${response.status} calling ${endpoint}: ${serverErr || snippet}`
         );
       }
-      if (!response.ok) {
-        const msg =
-          typeof data.error === "string" && data.error
-            ? data.error
-            : `API error (HTTP ${response.status}).`;
-        throw new Error(msg);
+
+      if (!data || !data.diagnosis || typeof data.diagnosis !== "object") {
+        throw new Error(
+          `HTTP ${response.status} calling ${endpoint} returned unreadable JSON. First 200 chars: ${snippet}`
+        );
       }
+
+      const rawDiag = data.diagnosis as Partial<ScanDiagnosis>;
+      const safeList = (v: unknown): string[] =>
+        Array.isArray(v) ? v.map((x) => String(x)).filter(Boolean) : [];
+      const normalizedDiagnosis: ScanDiagnosis = {
+        crop_identified: String(rawDiag.crop_identified || params.crop || "Unknown"),
+        growth_stage: String(rawDiag.growth_stage || "Vegetative"),
+        problem_name: String(rawDiag.problem_name || "Unknown condition"),
+        problem_type: (rawDiag.problem_type as ScanDiagnosis["problem_type"]) || "unclear",
+        confidence: (rawDiag.confidence as ScanDiagnosis["confidence"]) || "low",
+        confidence_reason: String(rawDiag.confidence_reason || ""),
+        visible_symptoms: safeList(rawDiag.visible_symptoms),
+        likely_cause: String(rawDiag.likely_cause || ""),
+        possible_causes: safeList(rawDiag.possible_causes),
+        treatment_steps: safeList(rawDiag.treatment_steps),
+        active_ingredient_and_brands: String(rawDiag.active_ingredient_and_brands || ""),
+        nafdac_note: String(
+          rawDiag.nafdac_note || "Confirm NAFDAC registration before buying."
+        ),
+        organic_or_cheaper_alternative: String(
+          rawDiag.organic_or_cheaper_alternative || ""
+        ),
+        product_and_dose_range: String(rawDiag.product_and_dose_range || ""),
+        dose_per_plant: String(rawDiag.dose_per_plant || ""),
+        dose_per_15l_knapsack: String(rawDiag.dose_per_15l_knapsack || ""),
+        dose_per_hectare: String(rawDiag.dose_per_hectare || ""),
+        farmer_measure_guide: String(rawDiag.farmer_measure_guide || ""),
+        application_mode:
+          rawDiag.application_mode === "fertilizer" ? "fertilizer" : "spray",
+        application_method: String(rawDiag.application_method || ""),
+        application_timing: String(rawDiag.application_timing || ""),
+        pre_harvest_interval: String(rawDiag.pre_harvest_interval || ""),
+        protective_gear: String(rawDiag.protective_gear || ""),
+        safety_warnings: safeList(rawDiag.safety_warnings),
+        estimated_cost_ngn: String(rawDiag.estimated_cost_ngn || ""),
+        where_to_buy: String(rawDiag.where_to_buy || ""),
+        prevention_tips: safeList(rawDiag.prevention_tips),
+        is_unclear: Boolean(rawDiag.is_unclear),
+        recommended_rate_value: Number(rawDiag.recommended_rate_value) || 0,
+        recommended_rate_unit:
+          (rawDiag.recommended_rate_unit as ScanDiagnosis["recommended_rate_unit"]) ||
+          "mL/L",
+        recommended_grams_per_plant: Number(rawDiag.recommended_grams_per_plant) || 0,
+        recommended_kg_per_ha: Number(rawDiag.recommended_kg_per_ha) || 0,
+        recommended_spray_volume_l_per_ha:
+          Number(rawDiag.recommended_spray_volume_l_per_ha) || 0,
+        recommended_dial_setting: Number(rawDiag.recommended_dial_setting) || 1,
+      };
+
       return {
-        diagnosis: data.diagnosis as ScanDiagnosis,
+        diagnosis: normalizedDiagnosis,
         recoveryOutcome: data.recoveryOutcome as RecoveryOutcome | undefined,
         recoveryNote: data.recoveryNote as string | undefined,
       };
@@ -1300,20 +1373,14 @@ export default function App() {
     } catch (err) {
       console.error("[BEE Scan Error]", err);
       const rawMsg = err instanceof Error ? err.message : String(err);
-      if (!navigator.onLine || err instanceof TypeError) {
+      if (!navigator.onLine) {
         setScanError(
-          "No internet connection or server unreachable. Please check your connection and tap Try again."
-        );
-      } else if (/GEMINI_API_KEY|API key/i.test(rawMsg)) {
-        setScanError(
-          `No valid API key configured: ${rawMsg}`
-        );
-      } else if (/too large|413|payload/i.test(rawMsg)) {
-        setScanError(
-          "Image is too large for the scanner. Try a closer, simpler photo under 1 MB."
+          `No internet connection calling /api/scan-leaf. Please connect and tap Try again. (${rawMsg.slice(0, 120)})`
         );
       } else {
-        setScanError(rawMsg || "API error while scanning image. Tap Try again.");
+        setScanError(
+          rawMsg || "API error calling /api/scan-leaf. Tap Try again."
+        );
       }
     } finally {
       setIsAnalyzing(false);

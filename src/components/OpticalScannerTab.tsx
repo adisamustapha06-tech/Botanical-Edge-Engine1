@@ -45,6 +45,7 @@ import {
   prepareFileImage,
   svgDataUrlToJpeg,
 } from "../utils/imageHelper";
+import testMaizeLeafUrl from "../assets/images/test_maize_leaf_1797676187693.jpg";
 import {
   FAMILY_SCAN_EXTRA_ALLOWANCE,
   WEEKLY_SCAN_LIMIT,
@@ -293,8 +294,19 @@ export function OpticalScannerTab({
     onClearError();
     if (cameraActive) stopCamera();
     try {
-      const sample = DEMO_SAMPLES[0];
-      const prepared = await svgDataUrlToJpeg(sample.svgPreview);
+      let prepared;
+      try {
+        const res = await fetch(testMaizeLeafUrl);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const file = new File([blob], "test-maize-leaf.jpg", {
+          type: blob.type || "image/jpeg",
+        });
+        prepared = await prepareFileImage(file);
+      } catch {
+        const sample = DEMO_SAMPLES[0];
+        prepared = await svgDataUrlToJpeg(sample.svgPreview);
+      }
       setCapturedPreviewUrl(prepared.dataUrl);
       const payload = {
         imageBase64: prepared.base64,
