@@ -5,8 +5,6 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardList,
-  Cloud,
-  CloudOff,
   FlaskConical,
   HardDrive,
   Home,
@@ -15,19 +13,17 @@ import {
   MessageSquare,
   Mic,
   MoreHorizontal,
-  RefreshCw,
+  PackageCheck,
   ScanLine,
-  ShieldCheck,
   ShoppingBag,
+  ShoppingBasket,
   Sparkles,
   Sprout,
-  Store,
   UserCircle2,
   Wifi,
   WifiOff,
   X,
 } from "lucide-react";
-import { deleteUser, onAuthStateChanged, signOut, type User } from "firebase/auth";
 import { UI_COPY } from "./data/i18n";
 import { DEMO_SAMPLES, type DemoSampleItem } from "./data/demoSamples";
 import { PATHOGEN_CODEX, codexToDiagnosis } from "./data/pathogenCodex";
@@ -77,44 +73,32 @@ import { NAV_COPY, type NavTileKey } from "./data/navI18n";
 import { HomeHub } from "./components/HomeHub";
 import { WelcomeTourModal } from "./components/WelcomeTourModal";
 import { AskBeeAssistant } from "./components/AskBeeAssistant";
-import { BuyerHubTab } from "./components/BuyerHubTab";
-import { AdminBuyersTab } from "./components/AdminBuyersTab";
-import type {
-  AccountRole,
-  BuyerAccountProfile,
-  BuyRequest,
-  MatchNotification,
-  PublicHarvestListing,
-} from "./types/buyer";
-import {
-  fetchBuyerProfile,
-  isVerifiedAdmin,
-  listAllBuyerProfiles,
-  listMyNotifications,
-  listOpenBuyRequests,
-  listPublicHarvestListings,
-  markNotificationRead,
-  matchBuyersForListing,
-  maybeSendBrowserNotification,
-  publishHarvestListingPublicly,
-  saveBuyerProfile,
-  sendMatchNotification,
-} from "./utils/buyerMatching";
-import { auth, getAuthBearerHeader, mapAuthError } from "./utils/firebase";
+import { BuyerHomeHub } from "./components/BuyerHomeHub";
+import { BrowseHarvestsTab } from "./components/BrowseHarvestsTab";
+import { BuyRequestsAndOrdersTab } from "./components/BuyRequestsAndOrdersTab";
+import { SAMPLE_HARVEST_LISTINGS } from "./data/sampleHarvests";
 import { clearDeviceBiometric } from "./utils/deviceLock";
 import {
-  deleteAllUserCloudData,
-  fetchServerBillingStatus,
-  fetchUserProfile,
-  mergeArraysNewestWins,
-  pullSnapshotFromCloud,
-  pushSnapshotToCloud,
-  saveUserProfile,
-  type FullBeeCloudSnapshot,
-  type ServerBillingStatus,
-  type UserAccountProfile,
-} from "./utils/cloudSync";
-import { AUTH_COPY } from "./data/authI18n";
+  clearLocalProfile,
+  hasCompletedOnboarding,
+  loadLocalProfile,
+  saveLocalProfile,
+  type LocalUserProfile,
+} from "./utils/localProfile";
+import {
+  exportAllBeeDataJson,
+  parseAndValidateBeeBackup,
+} from "./utils/localBackup";
+import {
+  loadLocalBuyRequests,
+  loadLocalOrders,
+  loadReservedQuantities,
+  saveLocalBuyRequests,
+  saveLocalOrders,
+  saveReservedQuantities,
+  type BuyRequestItem,
+  type HarvestOrder,
+} from "./utils/localMarketplace";
 import { AuthScreen } from "./components/AuthScreen";
 import { AccountModal } from "./components/AccountModal";
 import type { FarmRecordBookState } from "./types/records";
@@ -145,6 +129,7 @@ import type {
 
 type ActiveTab =
   | "home"
+  | "buyerhome"
   | "scanner"
   | "sync"
   | "biolog"
@@ -153,8 +138,10 @@ type ActiveTab =
   | "croprecord"
   | "records"
   | "askbee"
-  | "buyers"
-  | "admin";
+  | "browseharvests"
+  | "buyrequests"
+  | "orders"
+  | "postrequest";
 
 const STORAGE_WELCOME_TOUR_KEY = "bee_v24_welcome_tour_seen_v1";
 
@@ -179,8 +166,6 @@ const STORAGE_HARVEST_PRIVACY_KEY = "bee_v24_harvest_privacy_v1";
 const STORAGE_FARM_RECORDS_KEY = "bee_v24_farm_records_v1";
 const STORAGE_FARM_RECORDS_BACKUP_KEY = "bee_v24_farm_records_backup_v1";
 const STORAGE_CROP_DOSSIERS_KEY = "bee_v24_crop_dossiers_v1";
-const STORAGE_GUEST_MODE_KEY = "bee_v24_guest_mode_v1";
-const STORAGE_USER_PROFILE_KEY = "bee_v24_user_profile_cache_v1";
 
 const DEFAULT_HARVEST_PRIVACY: HarvestPrivacySettings = {
   farmerPhone: "",
@@ -262,12 +247,22 @@ export default function App() {
     isFamilyScanAllowanceEnabled()
   );
 
-  // Live buyer directory, buy requests, public listings & notifications
-  const [buyerProfile, setBuyerProfile] = useState<BuyerAccountProfile | null>(null);
-  const [allBuyerProfiles, setAllBuyerProfiles] = useState<BuyerAccountProfile[]>([]);
-  const [allBuyRequests, setAllBuyRequests] = useState<BuyRequest[]>([]);
-  const [publicListings, setPublicListings] = useState<PublicHarvestListing[]>([]);
-  const [matchNotifications, setMatchNotifications] = useState<MatchNotification[]>([]);
+  // On-device Farmer/Buyer profile, buy requests, orders, and reserved listing quantities
+  const [localProfile, setLocalProfile] = useState<LocalUserProfile | null>(() =>
+    loadLocalProfile()
+  );
+  const [onboarded, setOnboarded] = useState<boolean>(() =>
+    hasCompletedOnboarding()
+  );
+  const [buyRequests, setBuyRequests] = useState<BuyRequestItem[]>(() =>
+    loadLocalBuyRequests()
+  );
+  const [orders, setOrders] = useState<HarvestOrder[]>(() =>
+    loadLocalOrders()
+  );
+  const [reservedByListingId, setReservedByListingId] = useState<
+    Record<string, number>
+  >(() => loadReservedQuantities());
 
   const navigateTo = useCallback(
     (next: ActiveTab) => {
@@ -282,9 +277,11 @@ export default function App() {
   );
 
   const handleGoBack = useCallback(() => {
+    const fallbackTab: ActiveTab =
+      localProfile?.role === "BUYER" ? "buyerhome" : "home";
     setTabHistory((prev) => {
       if (prev.length === 0) {
-        setActiveTab("home");
+        setActiveTab(fallbackTab);
         return [];
       }
       const next = prev[prev.length - 1];
@@ -292,7 +289,7 @@ export default function App() {
       return prev.slice(0, -1);
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
+  }, [localProfile?.role]);
 
   const handleCloseTour = useCallback(() => {
     setTourOpen(false);
@@ -377,35 +374,12 @@ export default function App() {
 
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [isTranslating, setIsTranslating] = useState<boolean>(false);
-  const [isSyncingQueue, setIsSyncingQueue] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string | null>(null);
-  const retryTimerRef = useRef<number | null>(null);
 
-  // Firebase Auth & Cloud Sync state
-  const [authReady, setAuthReady] = useState<boolean>(false);
-  const [authUser, setAuthUser] = useState<User | null>(null);
-  const [guestMode, setGuestMode] = useState<boolean>(() =>
-    loadJson<boolean>(STORAGE_GUEST_MODE_KEY, false)
-  );
   const [showAuthOverlay, setShowAuthOverlay] = useState<boolean>(false);
   const [accountModalOpen, setAccountModalOpen] = useState<boolean>(false);
-  const [userProfile, setUserProfile] = useState<UserAccountProfile | null>(() =>
-    loadJson<UserAccountProfile | null>(STORAGE_USER_PROFILE_KEY, null)
-  );
-  const [billingStatus, setBillingStatus] =
-    useState<ServerBillingStatus | null>(null);
-  const [cloudSyncStatus, setCloudSyncStatus] = useState<
-    "saved" | "saving" | "waiting" | "local"
-  >("local");
-  const [pendingMigrationUser, setPendingMigrationUser] = useState<User | null>(
-    null
-  );
-  const [migrationBusy, setMigrationBusy] = useState<boolean>(false);
-  const hasPulledForUidRef = useRef<string | null>(null);
-  const syncTimerRef = useRef<number | null>(null);
 
   const t = UI_COPY[language];
-  const ac = AUTH_COPY[language];
 
   // Ensure root html attributes are clean for dark botanical mode
   useEffect(() => {
@@ -621,34 +595,35 @@ export default function App() {
     0,
     effectiveWeeklyScanLimit - normalizedWeekly.count
   );
-  const isAdminUser = isVerifiedAdmin(authUser);
-  const unreadMatchCount = matchNotifications.filter((n) => !n.read).length;
+  const pendingIncomingRequestCount = useMemo(
+    () =>
+      buyRequests.filter(
+        (r) =>
+          r.direction === "incoming" &&
+          (r.status === "Sent" || r.status === "Seen")
+      ).length,
+    [buyRequests]
+  );
 
-  const refreshBuyerData = useCallback(async () => {
-    if (!authUser) return;
-    try {
-      const [myBp, buyers, reqs, pubListings, notifs] = await Promise.all([
-        fetchBuyerProfile(authUser.uid),
-        listAllBuyerProfiles(),
-        listOpenBuyRequests(),
-        listPublicHarvestListings(),
-        listMyNotifications(authUser.uid),
-      ]);
-      setBuyerProfile(myBp);
-      setAllBuyerProfiles(buyers);
-      setAllBuyRequests(reqs);
-      setPublicListings(pubListings);
-      setMatchNotifications(notifs);
-    } catch {
-      // Offline fallback handled inside buyerMatching helpers
-    }
-  }, [authUser]);
+  // Persist local marketplace requests, orders, and reserved listing counts
+  useEffect(() => {
+    saveLocalBuyRequests(buyRequests);
+  }, [buyRequests]);
 
   useEffect(() => {
-    if (authUser && isOnline) {
-      void refreshBuyerData();
+    saveLocalOrders(orders);
+  }, [orders]);
+
+  useEffect(() => {
+    saveReservedQuantities(reservedByListingId);
+  }, [reservedByListingId]);
+
+  // Keep buyers on buyer home on initial load after hydration
+  useEffect(() => {
+    if (onboarded && localProfile?.role === "BUYER" && activeTab === "home") {
+      setActiveTab("buyerhome");
     }
-  }, [authUser, isOnline, refreshBuyerData]);
+  }, [onboarded, localProfile?.role, activeTab]);
 
   const handleEnableFamilyScanAllowance = useCallback(() => {
     enableFamilyScanAllowance();
@@ -689,14 +664,63 @@ export default function App() {
     };
   }, []);
 
-  // Build current full snapshot for cloud sync / exports
-  const buildCloudSnapshot = useCallback(
-    (): FullBeeCloudSnapshot => ({
+  // On-device profile completion (Farmer or Buyer)
+  const handleAuthComplete = useCallback((profile: LocalUserProfile) => {
+    setLocalProfile(profile);
+    setOnboarded(true);
+    setShowAuthOverlay(false);
+    setLanguage(profile.language);
+    if (profile.familyFarm) {
+      enableFamilyScanAllowance();
+      setFamilyScanEnabled(true);
+      grantFamilyFarmAllowance("crop");
+      grantFamilyFarmAllowance("farm");
+    }
+    setActiveTab(profile.role === "BUYER" ? "buyerhome" : "home");
+    setTabHistory([]);
+  }, []);
+
+  const handleSaveLocalProfile = useCallback((next: LocalUserProfile) => {
+    const saved = saveLocalProfile(next);
+    setLocalProfile(saved);
+    setLanguage(saved.language);
+    if (saved.familyFarm) {
+      enableFamilyScanAllowance();
+      setFamilyScanEnabled(true);
+      grantFamilyFarmAllowance("crop");
+      grantFamilyFarmAllowance("farm");
+    }
+    if (saved.role === "BUYER") {
+      setActiveTab((cur) => (cur === "home" ? "buyerhome" : cur));
+    } else {
+      setActiveTab((cur) => (cur === "buyerhome" ? "home" : cur));
+    }
+    setSyncNotification("Profile saved on this phone.");
+  }, []);
+
+  const handleSignOut = useCallback(() => {
+    clearLocalProfile();
+    clearDeviceBiometric();
+    setLocalProfile(null);
+    setOnboarded(false);
+    setAccountModalOpen(false);
+    setShowAuthOverlay(false);
+    setActiveTab("home");
+    setTabHistory([]);
+  }, []);
+
+  // Manual JSON backup Export & Import
+  const handleExportJson = useCallback(() => {
+    exportAllBeeDataJson({
+      profile: localProfile,
+      language,
       scans: scanHistory,
       cropDossiers,
       farms,
       workers,
       harvestListings,
+      buyRequests,
+      orders,
       farmRecords,
       glossary,
       feedbackLog,
@@ -705,523 +729,197 @@ export default function App() {
       groupPools,
       harvestPrivacy,
       farmContext,
-      language,
       weeklyScanTracker: normalizedWeekly,
-    }),
-    [
-      scanHistory,
-      cropDossiers,
-      farms,
-      workers,
-      harvestListings,
-      farmRecords,
-      glossary,
-      feedbackLog,
-      buyerReviews,
-      buyerReports,
-      groupPools,
-      harvestPrivacy,
-      farmContext,
-      language,
-      normalizedWeekly,
-    ]
-  );
+    });
+    setSyncNotification("Backup file downloaded to this phone.");
+  }, [
+    localProfile,
+    language,
+    scanHistory,
+    cropDossiers,
+    farms,
+    workers,
+    harvestListings,
+    buyRequests,
+    orders,
+    farmRecords,
+    glossary,
+    feedbackLog,
+    buyerReviews,
+    buyerReports,
+    groupPools,
+    harvestPrivacy,
+    farmContext,
+    normalizedWeekly,
+  ]);
 
-  // Merge remote cloud snapshot into local state (newest wins, never lose entries)
-  const mergeCloudSnapshotIntoState = useCallback(
-    (cloud: Partial<FullBeeCloudSnapshot>) => {
-      if (cloud.scans && cloud.scans.length > 0) {
-        setScanHistory((prev) => {
-          const merged = mergeArraysNewestWins(prev, cloud.scans || []);
-          setActiveScan((cur) => cur || merged[0] || null);
-          return merged;
-        });
+  const handleImportJsonFile = useCallback(
+    async (file: File): Promise<string> => {
+      const text = await file.text();
+      const backup = parseAndValidateBeeBackup(text);
+
+      if (backup.profile) {
+        const saved = saveLocalProfile(backup.profile);
+        setLocalProfile(saved);
+        setOnboarded(true);
       }
-      if (cloud.cropDossiers && cloud.cropDossiers.length > 0) {
-        setCropDossiers((prev) =>
-          mergeArraysNewestWins(prev, cloud.cropDossiers || [])
-        );
+      setLanguage(backup.language);
+      setScanHistory(backup.scans);
+      setActiveScan(backup.scans[0] ?? null);
+      setCropDossiers(backup.cropDossiers);
+      if (backup.farms.length > 0) setFarms(backup.farms);
+      setWorkers(backup.workers);
+      setHarvestListings(backup.harvestListings);
+      setBuyRequests(backup.buyRequests);
+      setOrders(backup.orders);
+      if (backup.farmRecords) setFarmRecords(backup.farmRecords);
+      if (backup.glossary) setGlossary(backup.glossary);
+      setFeedbackLog(backup.feedbackLog);
+      setBuyerReviews(backup.buyerReviews);
+      setBuyerReports(backup.buyerReports);
+      if (backup.groupPools.length > 0) setGroupPools(backup.groupPools);
+      if (backup.harvestPrivacy) setHarvestPrivacy(backup.harvestPrivacy);
+      if (backup.farmContext) setFarmContext(backup.farmContext);
+      if (backup.weeklyScanTracker) {
+        const norm = normalizeWeeklyTracker(backup.weeklyScanTracker);
+        saveWeeklyTrackerSync(norm);
+        setWeeklyScanTracker(norm);
       }
-      if (cloud.farms && cloud.farms.length > 0) {
-        setFarms((prev) => mergeArraysNewestWins(prev, cloud.farms || []));
-      }
-      if (cloud.workers && cloud.workers.length > 0) {
-        setWorkers((prev) => mergeArraysNewestWins(prev, cloud.workers || []));
-      }
-      if (cloud.harvestListings && cloud.harvestListings.length > 0) {
-        setHarvestListings((prev) =>
-          mergeArraysNewestWins(prev, cloud.harvestListings || [])
-        );
-      }
-      if (cloud.farmRecords) {
-        setFarmRecords((prev) => ({
-          ...cloud.farmRecords!,
-          cropCycles: mergeArraysNewestWins(
-            prev.cropCycles,
-            cloud.farmRecords!.cropCycles || []
-          ),
-          treatments: mergeArraysNewestWins(
-            prev.treatments,
-            cloud.farmRecords!.treatments || []
-          ),
-          plotHistory: mergeArraysNewestWins(
-            prev.plotHistory,
-            cloud.farmRecords!.plotHistory || []
-          ),
-          soilRecords: mergeArraysNewestWins(
-            prev.soilRecords,
-            cloud.farmRecords!.soilRecords || []
-          ),
-          inputs: mergeArraysNewestWins(
-            prev.inputs,
-            cloud.farmRecords!.inputs || []
-          ),
-          moneyRecords: mergeArraysNewestWins(
-            prev.moneyRecords,
-            cloud.farmRecords!.moneyRecords || []
-          ),
-          loans: mergeArraysNewestWins(
-            prev.loans,
-            cloud.farmRecords!.loans || []
-          ),
-          labourTasks: mergeArraysNewestWins(
-            prev.labourTasks,
-            cloud.farmRecords!.labourTasks || []
-          ),
-          equipment: mergeArraysNewestWins(
-            prev.equipment,
-            cloud.farmRecords!.equipment || []
-          ),
-          weatherEvents: mergeArraysNewestWins(
-            prev.weatherEvents,
-            cloud.farmRecords!.weatherEvents || []
-          ),
-          livestock: mergeArraysNewestWins(
-            prev.livestock,
-            cloud.farmRecords!.livestock || []
-          ),
-        }));
-      }
-      if (cloud.glossary) setGlossary(cloud.glossary);
-      if (cloud.feedbackLog && cloud.feedbackLog.length > 0) {
-        setFeedbackLog((prev) =>
-          mergeArraysNewestWins(prev, cloud.feedbackLog || [])
-        );
-      }
-      if (cloud.buyerReviews && cloud.buyerReviews.length > 0) {
-        setBuyerReviews((prev) =>
-          mergeArraysNewestWins(prev, cloud.buyerReviews || [])
-        );
-      }
-      if (cloud.buyerReports && cloud.buyerReports.length > 0) {
-        setBuyerReports((prev) =>
-          mergeArraysNewestWins(prev, cloud.buyerReports || [])
-        );
-      }
-      if (cloud.groupPools && cloud.groupPools.length > 0) {
-        setGroupPools((prev) =>
-          mergeArraysNewestWins(prev, cloud.groupPools || [])
-        );
-      }
-      if (cloud.harvestPrivacy) setHarvestPrivacy(cloud.harvestPrivacy);
-      if (cloud.farmContext) setFarmContext(cloud.farmContext);
-      if (cloud.language) setLanguage(cloud.language);
-      if (cloud.weeklyScanTracker) {
-        setWeeklyScanTracker((prev) => {
-          const localNorm = normalizeWeeklyTracker(prev);
-          const remoteNorm = normalizeWeeklyTracker(cloud.weeklyScanTracker!);
-          if (localNorm.weekStartDate === remoteNorm.weekStartDate) {
-            const best = {
-              ...localNorm,
-              count: Math.max(localNorm.count, remoteNorm.count),
-            };
-            saveWeeklyTrackerSync(best);
-            return best;
-          }
-          const newest =
-            localNorm.weekStartDate > remoteNorm.weekStartDate
-              ? localNorm
-              : remoteNorm;
-          saveWeeklyTrackerSync(newest);
-          return newest;
-        });
-      }
+      return `Restored ${backup.scans.length} scans, ${backup.cropDossiers.length} crop records, ${backup.harvestListings.length} listings, and ${backup.buyRequests.length} buy requests.`;
     },
     []
   );
 
-  // Firebase Auth listener — keeps user signed in between visits (including offline)
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setAuthUser(user);
-      setAuthReady(true);
-      if (!user) {
-        setCloudSyncStatus("local");
-        setBillingStatus(null);
-        hasPulledForUidRef.current = null;
-      } else {
-        setShowAuthOverlay(false);
-        try {
-          localStorage.setItem(STORAGE_GUEST_MODE_KEY, JSON.stringify(false));
-        } catch {
-          // Ignore
-        }
-        setGuestMode(false);
-      }
-    });
-    return unsubscribe;
+  // Buy Request & Order flow handlers
+  const handleCreateBuyRequest = useCallback((req: BuyRequestItem) => {
+    setBuyRequests((prev) => [req, ...prev]);
+    setSyncNotification(`Buy request sent for ${req.crop}.`);
   }, []);
 
-  // Hydrate profile, server billing status, and cloud records on sign-in
-  useEffect(() => {
-    if (!authReady || !dbHydrated || !authUser) return;
-    if (hasPulledForUidRef.current === authUser.uid) return;
-    hasPulledForUidRef.current = authUser.uid;
+  const handleMarkRequestSeen = useCallback((requestId: string) => {
+    const now = new Date().toISOString();
+    setBuyRequests((prev) =>
+      prev.map((r) =>
+        r.id === requestId && r.status === "Sent"
+          ? { ...r, status: "Seen", updatedAt: now }
+          : r
+      )
+    );
+  }, []);
 
-    let cancelled = false;
-    async function syncOnSignIn(user: User) {
-      if (!isOnline) {
-        setCloudSyncStatus("waiting");
-        return;
-      }
-      setCloudSyncStatus("saving");
-      try {
-        const [remoteProfile, remoteBilling, cloudData] = await Promise.all([
-          fetchUserProfile(user.uid),
-          fetchServerBillingStatus(user.uid),
-          pullSnapshotFromCloud(user.uid),
-        ]);
-        if (cancelled) return;
+  const handleDeclineRequest = useCallback((requestId: string) => {
+    const now = new Date().toISOString();
+    setBuyRequests((prev) =>
+      prev.map((r) =>
+        r.id === requestId ? { ...r, status: "Declined", updatedAt: now } : r
+      )
+    );
+    setSyncNotification("Buy request declined.");
+  }, []);
 
-        if (remoteProfile) {
-          setUserProfile(remoteProfile);
-          try {
-            localStorage.setItem(
-              STORAGE_USER_PROFILE_KEY,
-              JSON.stringify(remoteProfile)
-            );
-          } catch {
-            // Ignore
-          }
-          if (remoteProfile.familyFarm) {
-            grantFamilyFarmAllowance("crop");
-            grantFamilyFarmAllowance("farm");
-          }
-          setLanguage(remoteProfile.language);
-        } else {
-          const freshProfile: UserAccountProfile = {
-            ownerId: user.uid,
-            name: user.displayName || "",
-            phone: user.phoneNumber || "",
-            email: user.email || "",
-            language,
-            farmLocation: "",
-            farmSize: "",
-            familyFarm: false,
-            syncWifiOnly: pauseSyncOnMobileData,
-            privacyAccepted: true,
-            privacyAcceptedAt: new Date().toISOString(),
-          };
-          setUserProfile(freshProfile);
-          try {
-            localStorage.setItem(
-              STORAGE_USER_PROFILE_KEY,
-              JSON.stringify(freshProfile)
-            );
-          } catch {
-            // Ignore
-          }
-          void saveUserProfile(freshProfile).catch(() => {
-            // Will retry when online
-          });
-        }
-
-        if (remoteBilling) {
-          setBillingStatus(remoteBilling);
-          // Respect server-controlled plan when active and unexpired
-          const expired =
-            remoteBilling.planExpiresAt &&
-            Date.parse(remoteBilling.planExpiresAt) < Date.now();
-          setPlanTier(remoteBilling.plan === "PRO" && !expired ? "PRO" : "FREE");
-          if (remoteBilling.weeklyScanWeekStart) {
-            setWeeklyScanTracker((prev) => {
-              const localNorm = normalizeWeeklyTracker(prev);
-              if (localNorm.weekStartDate === remoteBilling.weeklyScanWeekStart) {
-                const merged = {
-                  ...localNorm,
-                  count: Math.max(localNorm.count, remoteBilling.weeklyScanCount),
-                };
-                saveWeeklyTrackerSync(merged);
-                return merged;
+  const handleCounterOffer = useCallback(
+    (requestId: string, newPriceNgn: number, newQty: number, note: string) => {
+      const now = new Date().toISOString();
+      setBuyRequests((prev) =>
+        prev.map((r) =>
+          r.id === requestId
+            ? {
+                ...r,
+                status: "Seen",
+                counterOfferPriceNgn: newPriceNgn,
+                counterOfferQty: newQty,
+                counterOfferNote: note,
+                updatedAt: now,
               }
-              return localNorm;
-            });
-          }
-        }
-
-        const hasLocalData =
-          scanHistory.length > 0 ||
-          cropDossiers.length > 0 ||
-          harvestListings.length > 0 ||
-          farmRecords.cropCycles.length > 0 ||
-          farmRecords.moneyRecords.length > 0;
-        const hasCloudData =
-          (cloudData.scans?.length || 0) > 0 ||
-          (cloudData.cropDossiers?.length || 0) > 0 ||
-          (cloudData.harvestListings?.length || 0) > 0 ||
-          Boolean(cloudData.farmRecords);
-
-        if (hasLocalData && !hasCloudData) {
-          setPendingMigrationUser(user);
-        } else {
-          mergeCloudSnapshotIntoState(cloudData);
-        }
-        setCloudSyncStatus("saved");
-      } catch {
-        if (!cancelled) setCloudSyncStatus("waiting");
-      }
-    }
-
-    void syncOnSignIn(authUser);
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    authReady,
-    dbHydrated,
-    authUser,
-    isOnline,
-    language,
-    pauseSyncOnMobileData,
-    scanHistory.length,
-    cropDossiers.length,
-    harvestListings.length,
-    farmRecords.cropCycles.length,
-    farmRecords.moneyRecords.length,
-    mergeCloudSnapshotIntoState,
-  ]);
-
-  // Debounced offline-first auto-sync to Firestore
-  useEffect(() => {
-    if (!authReady || !dbHydrated || !authUser || pendingMigrationUser) return;
-    if (!isOnline) {
-      setCloudSyncStatus("waiting");
-      return;
-    }
-    const wifiOnly = Boolean(userProfile?.syncWifiOnly || pauseSyncOnMobileData);
-    if (wifiOnly && isOnMobileDataConnection()) {
-      setCloudSyncStatus("waiting");
-      return;
-    }
-    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
-    syncTimerRef.current = window.setTimeout(() => {
-      setCloudSyncStatus("saving");
-      void pushSnapshotToCloud(authUser.uid, buildCloudSnapshot())
-        .then(() => setCloudSyncStatus("saved"))
-        .catch(() => setCloudSyncStatus("waiting"));
-    }, 2500);
-    return () => {
-      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
-    };
-  }, [
-    authReady,
-    dbHydrated,
-    authUser,
-    pendingMigrationUser,
-    isOnline,
-    userProfile?.syncWifiOnly,
-    pauseSyncOnMobileData,
-    buildCloudSnapshot,
-  ]);
-
-  const handleContinueGuest = useCallback(() => {
-    setGuestMode(true);
-    setShowAuthOverlay(false);
-    setCloudSyncStatus("local");
-    try {
-      localStorage.setItem(STORAGE_GUEST_MODE_KEY, JSON.stringify(true));
-    } catch {
-      // Ignore
-    }
-  }, []);
-
-  const handleAuthenticated = useCallback(
-    (
-      user: User,
-      meta: {
-        isNewUser: boolean;
-        name?: string;
-        phone?: string;
-        accountRole?: AccountRole;
-        buyerProfile?: Omit<
-          BuyerAccountProfile,
-          "ownerId" | "verified" | "verifiedAt" | "adminNote"
-        >;
-        privacyAcceptedAt: string;
-      }
-    ) => {
-      setAuthUser(user);
-      setGuestMode(false);
-      setShowAuthOverlay(false);
-      try {
-        localStorage.setItem(STORAGE_GUEST_MODE_KEY, JSON.stringify(false));
-      } catch {
-        // Ignore
-      }
-      if (meta.isNewUser) {
-        const profile: UserAccountProfile = {
-          ownerId: user.uid,
-          name: meta.name || user.displayName || "",
-          phone: meta.phone || user.phoneNumber || "",
-          email: user.email || "",
-          language,
-          farmLocation: "",
-          farmSize: "",
-          familyFarm: false,
-          syncWifiOnly: pauseSyncOnMobileData,
-          accountRole: meta.accountRole || "FARMER",
-          privacyAccepted: true,
-          privacyAcceptedAt: meta.privacyAcceptedAt,
-        };
-        setUserProfile(profile);
-        try {
-          localStorage.setItem(
-            STORAGE_USER_PROFILE_KEY,
-            JSON.stringify(profile)
-          );
-        } catch {
-          // Ignore
-        }
-        void saveUserProfile(profile).catch(() => {
-          setCloudSyncStatus("waiting");
-        });
-      }
-      if (meta.accountRole === "BUYER" && meta.buyerProfile) {
-        void saveBuyerProfile(user.uid, meta.buyerProfile)
-          .then((saved) => {
-            setBuyerProfile(saved);
-            setActiveTab("buyers");
-          })
-          .catch(() => {
-            // Non-fatal; Buyer Hub lets them finish saving
-            setActiveTab("buyers");
-          });
-      }
+            : r
+        )
+      );
+      setSyncNotification("Counter offer saved.");
     },
-    [language, pauseSyncOnMobileData]
+    []
   );
 
-  const handleSaveUserProfile = useCallback(
-    async (partial: Partial<UserAccountProfile>) => {
-      const next: UserAccountProfile = {
-        ownerId: authUser?.uid || userProfile?.ownerId || "local",
-        name: partial.name ?? userProfile?.name ?? "",
-        phone: partial.phone ?? userProfile?.phone ?? "",
-        email: partial.email ?? userProfile?.email ?? authUser?.email ?? "",
-        language: partial.language ?? language,
-        farmLocation: partial.farmLocation ?? userProfile?.farmLocation ?? "",
-        farmSize: partial.farmSize ?? userProfile?.farmSize ?? "",
-        familyFarm: partial.familyFarm ?? userProfile?.familyFarm ?? false,
-        syncWifiOnly:
-          partial.syncWifiOnly ?? userProfile?.syncWifiOnly ?? false,
-        privacyAccepted: true,
-        privacyAcceptedAt:
-          userProfile?.privacyAcceptedAt || new Date().toISOString(),
+  const handleAcceptRequest = useCallback(
+    (requestId: string) => {
+      const target = buyRequests.find((r) => r.id === requestId);
+      if (!target) return;
+      const now = new Date().toISOString();
+      const agreedQty = target.counterOfferQty || target.quantityWanted;
+      const agreedPrice = target.counterOfferPriceNgn || target.priceOfferedNgn;
+      const farmerPhoneToUse =
+        target.farmerPhone ||
+        localProfile?.phone ||
+        harvestPrivacy.farmerPhone ||
+        "";
+
+      setBuyRequests((prev) =>
+        prev.map((r) =>
+          r.id === requestId
+            ? {
+                ...r,
+                status: "Accepted",
+                farmerPhone: r.farmerPhone || farmerPhoneToUse,
+                updatedAt: now,
+              }
+            : r
+        )
+      );
+
+      if (target.listingId) {
+        setReservedByListingId((prev) => ({
+          ...prev,
+          [target.listingId!]: (prev[target.listingId!] || 0) + agreedQty,
+        }));
+      }
+
+      const newOrder: HarvestOrder = {
+        id: `ord_${Date.now()}`,
+        requestId: target.id,
+        listingId: target.listingId,
+        crop: target.crop,
+        quantity: agreedQty,
+        unit: target.unit,
+        agreedPricePerUnitNgn: agreedPrice,
+        totalNgn: agreedQty * agreedPrice,
+        buyerName: target.buyerName,
+        buyerBusiness: target.buyerBusiness,
+        buyerPhone: target.buyerPhone,
+        farmerName: target.farmerName || localProfile?.name || "Farmer",
+        farmerPhone: farmerPhoneToUse,
+        deliveryPlace: target.deliveryPlace,
+        dateNeeded: target.dateNeeded,
+        status: "Active",
+        createdAt: now,
       };
-      setUserProfile(next);
-      try {
-        localStorage.setItem(STORAGE_USER_PROFILE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
-      setPauseSyncOnMobileData(next.syncWifiOnly);
-      if (next.familyFarm) {
-        enableFamilyScanAllowance();
-        setFamilyScanEnabled(true);
-        grantFamilyFarmAllowance("crop");
-        grantFamilyFarmAllowance("farm");
-      }
-      if (authUser && isOnline) {
-        setCloudSyncStatus("saving");
-        try {
-          await saveUserProfile(next);
-          setCloudSyncStatus("saved");
-        } catch {
-          setCloudSyncStatus("waiting");
-        }
-      }
+      setOrders((prev) => [newOrder, ...prev]);
+      setSyncNotification(
+        `Request accepted! Order created for ${agreedQty} ${target.unit} of ${target.crop}. Contact details are now unlocked.`
+      );
     },
-    [authUser, userProfile, language, isOnline]
+    [buyRequests, localProfile, harvestPrivacy.farmerPhone]
   );
 
-  const handleMoveLocalRecordsToAccount = useCallback(async () => {
-    if (!pendingMigrationUser) return;
-    setMigrationBusy(true);
-    setCloudSyncStatus("saving");
-    try {
-      await pushSnapshotToCloud(pendingMigrationUser.uid, buildCloudSnapshot());
-      setPendingMigrationUser(null);
-      setCloudSyncStatus("saved");
-      setSyncNotification(ac.syncSaved);
-    } catch {
-      setCloudSyncStatus("waiting");
-    } finally {
-      setMigrationBusy(false);
+  const handleMarkOrderCompleted = useCallback((orderId: string) => {
+    const now = new Date().toISOString();
+    const targetOrder = orders.find((o) => o.id === orderId);
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? { ...o, status: "Completed", completedAt: now }
+          : o
+      )
+    );
+    if (targetOrder) {
+      setBuyRequests((prev) =>
+        prev.map((r) =>
+          r.id === targetOrder.requestId
+            ? { ...r, status: "Completed", updatedAt: now }
+            : r
+        )
+      );
     }
-  }, [pendingMigrationUser, buildCloudSnapshot, ac.syncSaved]);
-
-  const handleSignOut = useCallback(async () => {
-    try {
-      await signOut(auth);
-    } catch {
-      // Ignore offline sign-out errors
-    }
-    setAccountModalOpen(false);
-    setGuestMode(true);
-    setCloudSyncStatus("local");
-    try {
-      localStorage.setItem(STORAGE_GUEST_MODE_KEY, JSON.stringify(true));
-    } catch {
-      // Ignore
-    }
-  }, []);
-
-  const handleDeleteAccountAndData = useCallback(async (): Promise<string | null> => {
-    try {
-      if (authUser && isOnline) {
-        await deleteAllUserCloudData(authUser.uid);
-        await deleteUser(authUser);
-      }
-      // Clear local device data too
-      setScanHistory([]);
-      setQueuedScans([]);
-      setActiveScan(null);
-      setCropDossiers([]);
-      setHarvestListings([]);
-      setBuyerReviews([]);
-      setBuyerReports([]);
-      setFarms([buildDefaultFarm()]);
-      setWorkers([]);
-      setFarmRecords(getDefaultRecordsState([buildDefaultFarm()]));
-      setUserProfile(null);
-      setBillingStatus(null);
-      setGuestMode(false);
-      clearDeviceBiometric();
-      try {
-        localStorage.clear();
-      } catch {
-        // Ignore
-      }
-      try {
-        indexedDB.deleteDatabase("bee_offline_db_v1");
-      } catch {
-        // Ignore
-      }
-      return null;
-    } catch (err) {
-      return mapAuthError(err, language);
-    }
-  }, [authUser, isOnline, language]);
+    setSyncNotification("Order marked as completed.");
+  }, [orders]);
 
   // Persist changes to IndexedDB once hydration has finished
   useEffect(() => {
@@ -1425,10 +1123,9 @@ export default function App() {
       recoveryOutcome?: RecoveryOutcome;
       recoveryNote?: string;
     }> => {
-      const authHeaders = await getAuthBearerHeader();
       const response = await fetch("/api/scan-leaf", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           imageBase64: params.imageBase64,
           mimeType: params.mimeType,
@@ -1439,9 +1136,20 @@ export default function App() {
           previousDiagnosis: params.previousDiagnosis,
         }),
       });
-      const data = await response.json();
+      let data: Record<string, unknown> = {};
+      try {
+        data = (await response.json()) as Record<string, unknown>;
+      } catch {
+        throw new Error(
+          `Server returned an unreadable response (HTTP ${response.status}).`
+        );
+      }
       if (!response.ok) {
-        throw new Error(data.error || t.errApiFailed);
+        const msg =
+          typeof data.error === "string" && data.error
+            ? data.error
+            : `API error (HTTP ${response.status}).`;
+        throw new Error(msg);
       }
       return {
         diagnosis: data.diagnosis as ScanDiagnosis,
@@ -1449,42 +1157,7 @@ export default function App() {
         recoveryNote: data.recoveryNote as string | undefined,
       };
     },
-    [glossary, t.errApiFailed]
-  );
-
-  const enqueueOfflinePhoto = useCallback(
-    (
-      payload: {
-        imageBase64: string;
-        mimeType: string;
-        imageDataUrl: string;
-        sizeBytes?: number;
-        source: "camera" | "upload";
-      },
-      cleanSector: string,
-      scannerWorker: TeamWorker | null
-    ) => {
-      const queued: QueuedOfflineScan = {
-        id: `q_${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        sectorId: cleanSector,
-        farmId: activeFarm?.id,
-        cropSelected,
-        language,
-        source: payload.source,
-        imageBase64: payload.imageBase64,
-        mimeType: payload.mimeType,
-        imageDataUrl: payload.imageDataUrl,
-        sizeBytes: payload.sizeBytes ?? payload.imageDataUrl.length,
-        queueStatus: "waiting",
-        attempts: 0,
-        rescanOfId: rescanTarget?.id,
-        scannedByWorkerId: scannerWorker?.id,
-        scannedByName: scannerWorker?.name,
-      };
-      setQueuedScans((prev) => [queued, ...prev]);
-    },
-    [activeFarm?.id, cropSelected, language, rescanTarget?.id]
+    [glossary]
   );
 
   const handleAnalyzeImage = async (payload: {
@@ -1503,14 +1176,19 @@ export default function App() {
       return;
     }
 
+    const byteSize =
+      payload.sizeBytes ?? Math.ceil((payload.imageBase64.length * 3) / 4);
+    if (byteSize > 1_048_576) {
+      const errMsg = `Image is too large (${(byteSize / (1024 * 1024)).toFixed(2)} MB). Please use a closer or smaller photo under 1 MB.`;
+      console.error("[BEE Scan Error] Image too large:", byteSize);
+      setScanError(errMsg);
+      return;
+    }
+
     const cleanSector = sectorId.trim() || "SEC-01";
     const scannerWorker = planTier === "PRO" ? activeWorker : null;
 
     if (!navigator.onLine) {
-      // Always queue the compressed photo for full Gemini verification when network returns
-      enqueueOfflinePhoto(payload, cleanSector, scannerWorker);
-
-      // Run optional swappable on-device model if a trained model adapter is installed
       if (isOfflineModelReady()) {
         setIsAnalyzing(true);
         try {
@@ -1531,7 +1209,6 @@ export default function App() {
               isDemo: false,
               isOfflineResult: true,
               offlineSource: "on-device-model",
-              awaitingOnlineSync: true,
               imageDataUrl: payload.imageDataUrl,
               diagnosis: offlineDiag,
               status:
@@ -1547,13 +1224,15 @@ export default function App() {
             setRescanTarget(null);
             return;
           }
+        } catch (err) {
+          console.error("[BEE Offline Model Error]", err);
         } finally {
           setIsAnalyzing(false);
         }
       }
 
       setScanError(
-        `${t.waitingForNetworkLabel}. ${t.errNoInternet}`
+        "No internet connection. Connect to the internet and tap Try again to scan with Gemini."
       );
       return;
     }
@@ -1611,7 +1290,6 @@ export default function App() {
           : prev;
         return [record, ...updatedPrev];
       });
-      // Count ONLY real scans that return a valid diagnosis (never unclear rejections)
       if (
         !result.diagnosis.is_unclear &&
         result.diagnosis.problem_type !== "unclear"
@@ -1620,178 +1298,27 @@ export default function App() {
       }
       setRescanTarget(null);
     } catch (err) {
+      console.error("[BEE Scan Error]", err);
+      const rawMsg = err instanceof Error ? err.message : String(err);
       if (!navigator.onLine || err instanceof TypeError) {
-        enqueueOfflinePhoto(payload, cleanSector, scannerWorker);
-        setScanError(`${t.waitingForNetworkLabel}. ${t.errNoInternet}`);
+        setScanError(
+          "No internet connection or server unreachable. Please check your connection and tap Try again."
+        );
+      } else if (/GEMINI_API_KEY|API key/i.test(rawMsg)) {
+        setScanError(
+          `No valid API key configured: ${rawMsg}`
+        );
+      } else if (/too large|413|payload/i.test(rawMsg)) {
+        setScanError(
+          "Image is too large for the scanner. Try a closer, simpler photo under 1 MB."
+        );
       } else {
-        setScanError(err instanceof Error ? err.message : t.errApiFailed);
+        setScanError(rawMsg || "API error while scanning image. Tap Try again.");
       }
     } finally {
       setIsAnalyzing(false);
     }
   };
-
-  const handleSyncQueue = useCallback(
-    async (manual = false) => {
-      if (!navigator.onLine || queuedScans.length === 0 || isSyncingQueue) {
-        return;
-      }
-      if (!manual && pauseSyncOnMobileData && isOnMobileDataConnection()) {
-        return;
-      }
-
-      setIsSyncingQueue(true);
-      setScanError(null);
-      setQueuedScans((prev) =>
-        prev.map((q) => ({ ...q, queueStatus: "uploading" }))
-      );
-
-      const remaining: QueuedOfflineScan[] = [];
-      const completed: ScanRecord[] = [];
-      const nowMs = Date.now();
-
-      for (const item of queuedScans) {
-        if (!manual && item.nextRetryAt && item.nextRetryAt > nowMs) {
-          remaining.push({ ...item, queueStatus: "failed" });
-          continue;
-        }
-        try {
-          const prior = item.rescanOfId
-            ? scanHistory.find((s) => s.id === item.rescanOfId)
-            : undefined;
-          const result = await sendToVisionApi({
-            imageBase64: item.imageBase64,
-            mimeType: item.mimeType,
-            crop: item.cropSelected,
-            sector: item.sectorId,
-            lang: language,
-            previousDiagnosis: prior?.diagnosis,
-          });
-          completed.push({
-            id: `scan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            timestamp: item.timestamp,
-            sectorId: item.sectorId,
-            farmId: item.farmId,
-            cropSelected: item.cropSelected,
-            language,
-            source: item.source,
-            isDemo: false,
-            imageDataUrl: item.imageDataUrl,
-            diagnosis: result.diagnosis,
-            status:
-              result.diagnosis.is_unclear ||
-              result.diagnosis.problem_type === "healthy" ||
-              result.recoveryOutcome === "Recovered"
-                ? "treated"
-                : "unresolved",
-            rescanOfId: item.rescanOfId,
-            recoveryOutcome: result.recoveryOutcome,
-            recoveryNote: result.recoveryNote,
-            scannedByWorkerId: item.scannedByWorkerId,
-            scannedByName: item.scannedByName,
-          });
-        } catch (err) {
-          const nextAttempts = (item.attempts ?? 0) + 1;
-          const backoffMs = Math.min(60_000, 10_000 * nextAttempts);
-          remaining.push({
-            ...item,
-            queueStatus: "failed",
-            attempts: nextAttempts,
-            lastError: err instanceof Error ? err.message : t.errApiFailed,
-            nextRetryAt: Date.now() + backoffMs,
-          });
-        }
-      }
-
-      setQueuedScans(remaining);
-      if (completed.length > 0) {
-        setScanHistory((prev) => [...completed, ...prev]);
-        setActiveScan(completed[0]);
-        const validCount = completed.filter(
-          (item) =>
-            !item.diagnosis.is_unclear &&
-            item.diagnosis.problem_type !== "unclear"
-        ).length;
-        if (validCount > 0) {
-          incrementWeeklyRealScanCount(validCount);
-        }
-
-        const readyMessage =
-          completed.length === 1
-            ? t.scanReadySingular
-            : `${completed.length} ${t.scansReadySuffix}`;
-        setSyncNotification(readyMessage);
-        if (
-          typeof Notification !== "undefined" &&
-          Notification.permission === "granted"
-        ) {
-          try {
-            new Notification("BEE v2.4", { body: readyMessage });
-          } catch {
-            // Ignore notification errors in restricted iframes
-          }
-        }
-      }
-      if (remaining.length > 0 && manual) {
-        setScanError(t.errApiFailed);
-      }
-      setIsSyncingQueue(false);
-    },
-    [
-      queuedScans,
-      isSyncingQueue,
-      pauseSyncOnMobileData,
-      sendToVisionApi,
-      language,
-      t.errApiFailed,
-      t.scanReadySingular,
-      t.scansReadySuffix,
-      scanHistory,
-      incrementWeeklyRealScanCount,
-    ]
-  );
-
-  // Auto-sync when connection returns & schedule gentle auto-retry for failed uploads
-  useEffect(() => {
-    if (!dbHydrated || !isOnline || queuedScans.length === 0 || isSyncingQueue) {
-      return;
-    }
-    if (pauseSyncOnMobileData && isOnMobileDataConnection()) {
-      return;
-    }
-    const hasAutoRetryable = queuedScans.some(
-      (q) =>
-        (q.queueStatus ?? "waiting") === "waiting" || (q.attempts ?? 0) < 3
-    );
-    if (!hasAutoRetryable) return;
-
-    const nextDue = queuedScans.reduce((min, q) => {
-      if (!q.nextRetryAt) return 0;
-      return Math.min(min, Math.max(0, q.nextRetryAt - Date.now()));
-    }, 800);
-
-    if (retryTimerRef.current !== null) {
-      window.clearTimeout(retryTimerRef.current);
-    }
-    retryTimerRef.current = window.setTimeout(() => {
-      retryTimerRef.current = null;
-      void handleSyncQueue(false);
-    }, Math.max(400, nextDue));
-
-    return () => {
-      if (retryTimerRef.current !== null) {
-        window.clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
-      }
-    };
-  }, [
-    dbHydrated,
-    isOnline,
-    queuedScans,
-    isSyncingQueue,
-    pauseSyncOnMobileData,
-    handleSyncQueue,
-  ]);
 
   const handleClearOldPhotos = () => {
     setScanHistory((prev) => stripOldScanPhotos(prev, 5));
@@ -1841,10 +1368,9 @@ export default function App() {
     if (isOnline && activeScan.language !== nextLang) {
       setIsTranslating(true);
       try {
-        const authHeaders = await getAuthBearerHeader();
         const res = await fetch("/api/translate-diagnosis", {
           method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             diagnosis: activeScan.diagnosis,
             targetLanguage: nextLang,
@@ -1978,19 +1504,14 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  if ((authReady && !authUser && !guestMode) || showAuthOverlay) {
+  if (!onboarded || showAuthOverlay) {
     return (
       <AuthScreen
         language={language}
-        isOnline={isOnline}
+        initialProfile={localProfile}
         onChangeLanguage={(code) => void handleSelectLanguage(code)}
-        onAuthenticated={handleAuthenticated}
-        onContinueGuest={handleContinueGuest}
-        onClose={
-          showAuthOverlay && (authUser || guestMode)
-            ? () => setShowAuthOverlay(false)
-            : undefined
-        }
+        onComplete={handleAuthComplete}
+        onClose={onboarded ? () => setShowAuthOverlay(false) : undefined}
       />
     );
   }
@@ -2020,12 +1541,7 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1.5 lg:hidden">
-              {isSyncingQueue ? (
-                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/60 bg-emerald-950/70 px-2 py-1 font-mono text-[10px] font-semibold text-emerald-200">
-                  <RefreshCw className="h-3 w-3 animate-spin text-emerald-400" />
-                  {t.syncingLabel}
-                </span>
-              ) : isOnline ? (
+              {isOnline ? (
                 <span className="inline-flex items-center gap-1 rounded-md border border-emerald-700/60 bg-emerald-950/60 px-2 py-1 font-mono text-[10px] font-semibold text-emerald-300">
                   <Wifi className="h-3 w-3 text-emerald-400" />
                   {t.onlineLabel}
@@ -2048,40 +1564,10 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-2">
             <PWAInstallButton language={language} variant="header" />
 
-            {/* Cloud sync status indicator (icon + words, not color alone) */}
-            {authUser ? (
-              <span
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-semibold whitespace-nowrap ${
-                  cloudSyncStatus === "saving"
-                    ? "border-emerald-500/60 bg-emerald-950/60 text-emerald-200"
-                    : cloudSyncStatus === "waiting"
-                      ? "border-amber-500/50 bg-amber-950/35 text-amber-200"
-                      : "border-emerald-800/80 bg-[#0d1712] text-emerald-300"
-                }`}
-              >
-                {cloudSyncStatus === "saving" ? (
-                  <>
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-                    {ac.syncSaving}
-                  </>
-                ) : cloudSyncStatus === "waiting" ? (
-                  <>
-                    <CloudOff className="h-3.5 w-3.5 text-amber-300" />
-                    {ac.syncWaiting}
-                  </>
-                ) : (
-                  <>
-                    <Cloud className="h-3.5 w-3.5 text-emerald-400" />
-                    {ac.syncSaved}
-                  </>
-                )}
-              </span>
-            ) : (
-              <span className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-950/25 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-amber-200 whitespace-nowrap">
-                <CloudOff className="h-3.5 w-3.5 text-amber-300" />
-                {ac.guestBadge}
-              </span>
-            )}
+            <span className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-800/80 bg-[#0d1712] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-emerald-300 whitespace-nowrap">
+              <HardDrive className="h-3.5 w-3.5 text-emerald-400" />
+              Saved on this phone
+            </span>
 
             <button
               type="button"
@@ -2090,9 +1576,9 @@ export default function App() {
             >
               <UserCircle2 className="h-3.5 w-3.5 text-emerald-400" />
               <span>
-                {authUser
-                  ? userProfile?.name || authUser.displayName || ac.accountBtn
-                  : ac.accountBtn}
+                {localProfile?.name
+                  ? `${localProfile.name}${localProfile.role === "BUYER" ? " · Buyer" : ""}`
+                  : "Profile"}
               </span>
             </button>
 
@@ -2103,11 +1589,6 @@ export default function App() {
             >
               <HardDrive className="h-3.5 w-3.5 text-emerald-400" />
               <span>{t.storageManagerBtn}</span>
-              {queuedScans.length > 0 && (
-                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950 tabular-nums">
-                  {queuedScans.length}
-                </span>
-              )}
             </button>
 
             <button
@@ -2162,12 +1643,7 @@ export default function App() {
             </div>
 
             <div className="hidden lg:flex items-center gap-1.5">
-              {isSyncingQueue ? (
-                <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/60 bg-emerald-950/70 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-emerald-200">
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-                  {t.syncingLabel}
-                </span>
-              ) : isOnline ? (
+              {isOnline ? (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-800/70 bg-[#0d1712] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-emerald-300">
                   <Wifi className="h-3.5 w-3.5 text-emerald-400" />
                   {t.onlineLabel}
@@ -2189,21 +1665,28 @@ export default function App() {
         </div>
 
         {/* Inner Screen Header (Back + Home + Large Title) */}
-        {activeTab !== "home" && (() => {
+        {activeTab !== "home" && activeTab !== "buyerhome" && (() => {
           const nc = NAV_COPY[language];
-          const titleKey: NavTileKey =
-            activeTab === "scanner" ||
-            activeTab === "sync" ||
-            activeTab === "biolog" ||
-            activeTab === "farmmap" ||
-            activeTab === "sell" ||
-            activeTab === "croprecord" ||
-            activeTab === "records" ||
-            activeTab === "askbee" ||
-            activeTab === "buyers" ||
-            activeTab === "admin"
-              ? activeTab
-              : "scanner";
+          const extraTitleMap: Partial<Record<ActiveTab, string>> = {
+            browseharvests: "Browse harvests",
+            buyrequests: "Buy requests",
+            orders: "My orders",
+            postrequest: "Post a buy request",
+          };
+          const headerTitle =
+            extraTitleMap[activeTab] ||
+            nc.tiles[
+              (activeTab === "scanner" ||
+              activeTab === "sync" ||
+              activeTab === "biolog" ||
+              activeTab === "farmmap" ||
+              activeTab === "sell" ||
+              activeTab === "croprecord" ||
+              activeTab === "records" ||
+              activeTab === "askbee"
+                ? activeTab
+                : "scanner") as NavTileKey
+            ].title;
           return (
             <div className="border-t border-emerald-900/60 bg-[#09110d]">
               <div className="mx-auto flex max-w-7xl items-center gap-2.5 px-4 py-2.5 sm:px-6">
@@ -2217,14 +1700,18 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => navigateTo("home")}
+                  onClick={() =>
+                    navigateTo(
+                      localProfile?.role === "BUYER" ? "buyerhome" : "home"
+                    )
+                  }
                   className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-800 bg-[#0d1712] px-3 text-sm font-bold text-emerald-100 hover:bg-emerald-950 shrink-0"
                 >
                   <Home className="h-4 w-4 text-emerald-400" />
                   <span>{nc.homeBtn}</span>
                 </button>
                 <h2 className="min-w-0 truncate font-display text-lg sm:text-xl font-bold text-emerald-50">
-                  {nc.tiles[titleKey].title}
+                  {headerTitle}
                 </h2>
               </div>
             </div>
@@ -2268,12 +1755,16 @@ export default function App() {
               cropRecordsLimit={cropUsage.limit}
               farmRecordsRemaining={farmUsage.remaining}
               farmRecordsLimit={farmUsage.limit}
-              unreadMatchCount={unreadMatchCount}
-              isAdmin={isAdminUser}
+              unreadMatchCount={pendingIncomingRequestCount}
+              isAdmin={false}
               onOpenTour={() => setTourOpen(true)}
               onSelectTile={(tile) => {
                 if (tile === "account") {
                   setAccountModalOpen(true);
+                  return;
+                }
+                if (tile === "buyers") {
+                  navigateTo("browseharvests");
                   return;
                 }
                 if (tile === "codex") {
@@ -2285,11 +1776,34 @@ export default function App() {
                   }, 120);
                   return;
                 }
-                navigateTo(tile);
+                if (tile === "admin") {
+                  navigateTo("buyrequests");
+                  return;
+                }
+                navigateTo(tile as ActiveTab);
               }}
             />
           );
         })()}
+
+        {activeTab === "buyerhome" && (
+          <BuyerHomeHub
+            profile={localProfile}
+            availableHarvestCount={
+              SAMPLE_HARVEST_LISTINGS.length +
+              harvestListings.filter((l) => l.status !== "sold").length
+            }
+            requestCount={buyRequests.length}
+            orderCount={orders.length}
+            onSelectTile={(tile) => {
+              if (tile === "profile") {
+                setAccountModalOpen(true);
+                return;
+              }
+              navigateTo(tile);
+            }}
+          />
+        )}
 
         {activeTab === "scanner" && (
           <OpticalScannerTab
@@ -2319,8 +1833,8 @@ export default function App() {
             scanError={scanError}
             onClearError={() => setScanError(null)}
             queuedScans={queuedScans}
-            isSyncingQueue={isSyncingQueue}
-            onSyncQueue={() => void handleSyncQueue(true)}
+            isSyncingQueue={false}
+            onSyncQueue={() => undefined}
             onAnalyzeImage={handleAnalyzeImage}
             onSelectDemoSample={handleSelectDemoSample}
             onGoToMixSync={() => {
@@ -2456,50 +1970,9 @@ export default function App() {
             listings={harvestListings}
             onSaveListing={(listing) => {
               setHarvestListings((prev) => [listing, ...prev]);
-              if (authUser && isOnline) {
-                void publishHarvestListingPublicly(
-                  authUser.uid,
-                  userProfile?.name || authUser.displayName || "Farmer",
-                  listing,
-                  false,
-                  ""
-                ).catch(() => {
-                  // Offline fallback
-                });
-                const matches = matchBuyersForListing(
-                  {
-                    crop: listing.crop,
-                    quantity: listing.quantity,
-                    unit: listing.unit,
-                    quality: `Grade ${listing.qualityGrade}`,
-                    state: listing.state,
-                    lga: listing.lga,
-                    harvestDate: listing.harvestDate,
-                  },
-                  allBuyerProfiles,
-                  allBuyRequests
-                );
-                for (const m of matches.slice(0, 10)) {
-                  void sendMatchNotification({
-                    senderId: authUser.uid,
-                    recipientId: m.buyerId,
-                    kind: "LISTING_MATCH",
-                    title: `New ${listing.crop} harvest near ${listing.lga}`,
-                    body: `${listing.quantity} ${listing.unit} (Grade ${listing.qualityGrade}) in ${listing.community}, ${listing.state}.`,
-                    crop: listing.crop,
-                    location: `${listing.lga}, ${listing.state}`,
-                  });
-                }
-                if (matches.length > 0) {
-                  setSyncNotification(
-                    `${matches.length} matching buyer${matches.length === 1 ? "" : "s"} notified automatically.`
-                  );
-                  maybeSendBrowserNotification(
-                    "Harvest matched with buyers",
-                    `${matches.length} buyer match${matches.length === 1 ? "" : "es"} found for ${listing.crop}.`
-                  );
-                }
-              }
+              setSyncNotification(
+                `Listing saved on this phone for ${listing.quantity} ${listing.unit} of ${listing.crop}. Buyers can see it in Browse harvests.`
+              );
             }}
             onDeleteListing={(id) =>
               setHarvestListings((prev) => prev.filter((item) => item.id !== id))
@@ -2548,34 +2021,7 @@ export default function App() {
               setHarvestPrivacy(DEFAULT_HARVEST_PRIVACY);
             }}
             onOpenUpgrade={openUpgradeModal}
-            liveBuyerProfiles={allBuyerProfiles}
-            liveBuyRequests={allBuyRequests}
-            matchNotifications={matchNotifications}
-            onMarkNotificationRead={(notifId) => {
-              if (!authUser) return;
-              setMatchNotifications((prev) =>
-                prev.map((n) => (n.notifId === notifId ? { ...n, read: true } : n))
-              );
-              void markNotificationRead(authUser.uid, notifId);
-            }}
-            onShareContactForListing={(listing) => {
-              if (!authUser) return;
-              const phone = harvestPrivacy.farmerPhone || userProfile?.phone || authUser.phoneNumber || "";
-              if (!phone) {
-                setSyncNotification("Add your phone number in Account or Sell privacy settings first.");
-                return;
-              }
-              void publishHarvestListingPublicly(
-                authUser.uid,
-                userProfile?.name || authUser.displayName || "Farmer",
-                listing,
-                true,
-                phone
-              ).then(() => {
-                setSyncNotification("Your contact phone is now shared on this harvest listing.");
-              });
-            }}
-            onOpenBuyerHub={() => navigateTo("buyers")}
+            onOpenBuyerHub={() => navigateTo("buyrequests")}
           />
         )}
 
@@ -2618,70 +2064,125 @@ export default function App() {
           />
         )}
 
-        {activeTab === "buyers" && (
-          <BuyerHubTab
-            language={language}
-            user={authUser}
-            buyerProfile={buyerProfile}
-            allBuyRequests={allBuyRequests}
-            publicListings={publicListings}
-            notifications={matchNotifications}
-            onRefreshBuyerData={refreshBuyerData}
-            onOpenAuthScreen={() => setShowAuthOverlay(true)}
+        {activeTab === "browseharvests" && (
+          <BrowseHarvestsTab
+            profile={localProfile}
+            farmerListings={harvestListings}
+            reservedByListingId={reservedByListingId}
+            buyRequests={buyRequests}
+            onSendBuyRequest={handleCreateBuyRequest}
           />
         )}
 
-        {activeTab === "admin" && (
-          <AdminBuyersTab
-            user={authUser}
-            buyers={allBuyerProfiles}
-            onRefresh={refreshBuyerData}
+        {(activeTab === "buyrequests" ||
+          activeTab === "orders" ||
+          activeTab === "postrequest") && (
+          <BuyRequestsAndOrdersTab
+            mode={
+              activeTab === "orders"
+                ? "orders"
+                : activeTab === "postrequest"
+                  ? "post"
+                  : "requests"
+            }
+            profile={localProfile}
+            requests={buyRequests}
+            orders={orders}
+            onCreateRequest={handleCreateBuyRequest}
+            onAcceptRequest={handleAcceptRequest}
+            onDeclineRequest={handleDeclineRequest}
+            onCounterOffer={handleCounterOffer}
+            onMarkSeen={handleMarkRequestSeen}
+            onMarkOrderCompleted={handleMarkOrderCompleted}
+            onSwitchMode={(m) =>
+              navigateTo(
+                m === "orders"
+                  ? "orders"
+                  : m === "post"
+                    ? "postrequest"
+                    : "buyrequests"
+              )
+            }
           />
         )}
       </main>
 
-      {/* Fixed 5-item Bottom Navigation Bar */}
+      {/* Fixed 5-item Bottom Navigation Bar (switches cleanly between Buyer and Farmer mode) */}
       <nav
         aria-label="Bottom navigation"
         className="fixed bottom-0 left-0 right-0 z-40 border-t border-emerald-900/90 bg-[#070d0a]/95 backdrop-blur-md"
       >
         <div className="mx-auto grid max-w-2xl grid-cols-5">
-          {([
-            { id: "home", label: NAV_COPY[language].bottomHome, icon: Home, active: activeTab === "home" },
-            { id: "scanner", label: NAV_COPY[language].bottomScan, icon: ScanLine, active: activeTab === "scanner" },
-            { id: "records", label: NAV_COPY[language].bottomRecords, icon: BookOpen, active: activeTab === "records" || activeTab === "croprecord" },
-            { id: "sell", label: NAV_COPY[language].bottomSell, icon: ShoppingBag, active: activeTab === "sell" || activeTab === "buyers" },
-            { id: "more", label: NAV_COPY[language].bottomMore, icon: MoreHorizontal, active: moreMenuOpen },
-          ] as const).map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  if (item.id === "more") {
-                    setMoreMenuOpen((v) => !v);
-                  } else {
-                    navigateTo(item.id);
-                  }
-                }}
-                className={`relative flex min-h-[60px] flex-col items-center justify-center gap-1 px-1 py-2 text-[11px] font-bold transition-colors ${
-                  item.active
-                    ? "text-emerald-300"
-                    : "text-emerald-200/70 hover:text-emerald-100"
-                }`}
-              >
-                <Icon className="h-5 w-5 shrink-0" />
-                <span className="truncate max-w-full">{item.label}</span>
-                {item.id === "sell" && unreadMatchCount > 0 && (
-                  <span className="absolute right-3 top-1.5 h-2 w-2 rounded-full bg-amber-400" />
-                )}
-                {item.active && (
-                  <span className="absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-emerald-400" />
-                )}
-              </button>
-            );
-          })}
+          {localProfile?.role === "BUYER"
+            ? ([
+                { id: "buyerhome", label: "Home", icon: Home, active: activeTab === "buyerhome" },
+                { id: "browseharvests", label: "Browse", icon: ShoppingBasket, active: activeTab === "browseharvests" },
+                { id: "buyrequests", label: "Requests", icon: ClipboardList, active: activeTab === "buyrequests" || activeTab === "postrequest" },
+                { id: "orders", label: "Orders", icon: PackageCheck, active: activeTab === "orders" },
+                { id: "profile", label: "Profile", icon: UserCircle2, active: accountModalOpen },
+              ] as const).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      if (item.id === "profile") {
+                        setAccountModalOpen(true);
+                      } else {
+                        navigateTo(item.id);
+                      }
+                    }}
+                    className={`relative flex min-h-[60px] flex-col items-center justify-center gap-1 px-1 py-2 text-[11px] font-bold transition-colors ${
+                      item.active
+                        ? "text-amber-300"
+                        : "text-emerald-200/70 hover:text-emerald-100"
+                    }`}
+                  >
+                    <Icon className="h-5 w-5 shrink-0" />
+                    <span className="truncate max-w-full">{item.label}</span>
+                    {item.active && (
+                      <span className="absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-amber-400" />
+                    )}
+                  </button>
+                );
+              })
+            : ([
+                { id: "home", label: NAV_COPY[language].bottomHome, icon: Home, active: activeTab === "home" },
+                { id: "scanner", label: NAV_COPY[language].bottomScan, icon: ScanLine, active: activeTab === "scanner" },
+                { id: "records", label: NAV_COPY[language].bottomRecords, icon: BookOpen, active: activeTab === "records" || activeTab === "croprecord" },
+                { id: "sell", label: NAV_COPY[language].bottomSell, icon: ShoppingBag, active: activeTab === "sell" || activeTab === "buyrequests" || activeTab === "orders" },
+                { id: "more", label: NAV_COPY[language].bottomMore, icon: MoreHorizontal, active: moreMenuOpen },
+              ] as const).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      if (item.id === "more") {
+                        setMoreMenuOpen((v) => !v);
+                      } else {
+                        navigateTo(item.id);
+                      }
+                    }}
+                    className={`relative flex min-h-[60px] flex-col items-center justify-center gap-1 px-1 py-2 text-[11px] font-bold transition-colors ${
+                      item.active
+                        ? "text-emerald-300"
+                        : "text-emerald-200/70 hover:text-emerald-100"
+                    }`}
+                  >
+                    <Icon className="h-5 w-5 shrink-0" />
+                    <span className="truncate max-w-full">{item.label}</span>
+                    {item.id === "sell" && pendingIncomingRequestCount > 0 && (
+                      <span className="absolute right-3 top-1.5 h-2 w-2 rounded-full bg-amber-400" />
+                    )}
+                    {item.active && (
+                      <span className="absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-emerald-400" />
+                    )}
+                  </button>
+                );
+              })}
         </div>
       </nav>
 
@@ -2712,6 +2213,43 @@ export default function App() {
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => navigateTo("buyrequests")}
+                className="flex min-h-[60px] items-start gap-3 rounded-xl border border-amber-500/50 bg-amber-950/25 p-3 text-left hover:bg-amber-950/45"
+              >
+                <ClipboardList className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-emerald-50 flex items-center gap-1.5">
+                    <span>Buy requests & orders</span>
+                    {pendingIncomingRequestCount > 0 && (
+                      <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                        {pendingIncomingRequestCount}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-emerald-200/80 mt-0.5">
+                    Accept, decline, or counter buyer offers and track orders.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateTo("browseharvests")}
+                className="flex min-h-[60px] items-start gap-3 rounded-xl border border-emerald-900 bg-[#070d0a] p-3 text-left hover:border-emerald-600"
+              >
+                <ShoppingBasket className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-emerald-50">
+                    Browse harvests
+                  </div>
+                  <p className="text-xs text-emerald-200/80 mt-0.5">
+                    See sample listings and harvests posted on this phone.
+                  </p>
+                </div>
+              </button>
+
               {([
                 { key: "sync", icon: FlaskConical },
                 { key: "biolog", icon: ClipboardList },
@@ -2719,9 +2257,7 @@ export default function App() {
                 { key: "croprecord", icon: Sprout },
                 { key: "askbee", icon: Mic },
                 { key: "codex", icon: MessageSquare },
-                { key: "buyers", icon: Store },
                 { key: "account", icon: UserCircle2 },
-                ...(isAdminUser ? [{ key: "admin" as const, icon: ShieldCheck }] : []),
               ] as Array<{ key: NavTileKey; icon: React.ComponentType<{ className?: string }> }>).map(({ key, icon: Icon }) => {
                 const info = NAV_COPY[language].tiles[key];
                 return (
@@ -2813,10 +2349,10 @@ export default function App() {
         weeklyTracker={normalizedWeekly}
         storageInfo={storageInfo}
         queuedScans={queuedScans}
-        isSyncingQueue={isSyncingQueue}
+        isSyncingQueue={false}
         pauseSyncOnMobileData={pauseSyncOnMobileData}
         onTogglePauseMobileData={setPauseSyncOnMobileData}
-        onSyncQueueNow={() => void handleSyncQueue(true)}
+        onSyncQueueNow={() => undefined}
         onClearOldPhotos={handleClearOldPhotos}
         photosClearedNotice={photosClearedNotice}
         modelInfo={modelInfo}
@@ -2828,51 +2364,12 @@ export default function App() {
         onClose={() => setAccountModalOpen(false)}
         language={language}
         onChangeLanguage={(code) => void handleSelectLanguage(code)}
-        user={authUser}
-        profile={userProfile}
-        billingStatus={billingStatus}
-        planTier={planTier}
-        weeklyTracker={normalizedWeekly}
-        snapshot={buildCloudSnapshot()}
-        onSaveProfile={handleSaveUserProfile}
+        profile={localProfile}
+        onSaveProfile={handleSaveLocalProfile}
         onSignOut={handleSignOut}
-        onOpenAuthScreen={() => setShowAuthOverlay(true)}
-        onDeleteAccountAndData={handleDeleteAccountAndData}
+        onExportJson={handleExportJson}
+        onImportJsonFile={handleImportJsonFile}
       />
-
-      {/* Local-to-cloud migration prompt for guests who create/sign into an account */}
-      {pendingMigrationUser && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-emerald-600/70 bg-[#0d1712] p-6 text-emerald-50 space-y-4 shadow-2xl">
-            <h2 className="font-display text-lg font-bold">{ac.migrateTitle}</h2>
-            <p className="text-sm leading-relaxed text-emerald-100/90">
-              {ac.migrateBody}
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={migrationBusy}
-                onClick={() => void handleMoveLocalRecordsToAccount()}
-                className="min-h-[46px] flex-1 rounded-xl bg-emerald-500 px-4 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
-              >
-                {migrationBusy ? ac.migratingMsg : ac.migrateMoveBtn}
-              </button>
-              <button
-                type="button"
-                disabled={migrationBusy}
-                onClick={() => setPendingMigrationUser(null)}
-                className="min-h-[46px] rounded-xl border border-emerald-800 px-4 text-sm font-semibold text-emerald-100"
-              >
-                {ac.migrateSkipBtn}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

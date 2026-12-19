@@ -4,8 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI } from "@google/genai";
-import { getApp, getApps, initializeApp } from "firebase-admin/app";
-import { getAuth as getAdminAuth } from "firebase-admin/auth";
 import type {
   FarmContext,
   GlossaryEntry,
@@ -13,36 +11,6 @@ import type {
   RecoveryOutcome,
   ScanDiagnosis,
 } from "./src/types/bee.ts";
-
-let firebaseProjectId = process.env.VITE_FIREBASE_PROJECT_ID || "";
-try {
-  const cfgPath = path.resolve(
-    path.dirname(fileURLToPath(import.meta.url)),
-    "firebase-applet-config.json"
-  );
-  if (fs.existsSync(cfgPath)) {
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as {
-      projectId?: string;
-    };
-    if (!firebaseProjectId && parsed.projectId) {
-      firebaseProjectId = parsed.projectId;
-    }
-  }
-} catch {
-  // Ignore if config file is unavailable
-}
-
-if (firebaseProjectId) {
-  try {
-    if (getApps().length === 0) {
-      initializeApp({ projectId: firebaseProjectId });
-    } else {
-      getApp();
-    }
-  } catch {
-    // Non-fatal if already initialized
-  }
-}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -214,9 +182,13 @@ const DIAGNOSIS_SCHEMA = {
 };
 
 function formatApiError(err: unknown): { status: number; message: string } {
+  console.error("[BEE API Error]", err);
   const raw = err instanceof Error ? err.message : String(err);
-  if (raw.includes("GEMINI_API_KEY")) {
-    return { status: 500, message: raw };
+  if (raw.includes("GEMINI_API_KEY") || raw.toLowerCase().includes("api key not set")) {
+    return {
+      status: 500,
+      message: "No API key configured. Please add GEMINI_API_KEY in the app settings.",
+    };
   }
   if (
     raw.includes("PERMISSION_DENIED") ||
@@ -225,56 +197,34 @@ function formatApiError(err: unknown): { status: number; message: string } {
   ) {
     return {
       status: 403,
-      message: "API authorization failed. Verify GEMINI_API_KEY in Settings > Secrets.",
+      message: "API key was rejected. Check GEMINI_API_KEY in the app settings.",
     };
   }
   if (raw.includes("RESOURCE_EXHAUSTED") || raw.includes("429")) {
     return {
       status: 429,
-      message: "API rate limit reached. Wait a moment and retry.",
+      message: "Too many scans right now. Please wait a moment and try again.",
     };
   }
   if (raw.includes("404") || raw.includes("NOT_FOUND")) {
     return {
       status: 404,
-      message: "Configured Gemini model endpoint was not found.",
+      message: "The scanning model could not be reached right now.",
     };
   }
-  return { status: 500, message: raw || "Unexpected server error." };
+  if (raw.toLowerCase().includes("fetch") || raw.toLowerCase().includes("network") || raw.toLowerCase().includes("enotfound")) {
+    return {
+      status: 503,
+      message: "No internet connection to reach the scanning service.",
+    };
+  }
+  return { status: 500, message: raw || "API error while scanning image." };
 }
 
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: "14mb" }));
 
-  // Verify Firebase ID token when Authorization: Bearer header is sent.
-  // Guest (offline-first, no-account) calls have no Authorization header.
-  app.use("/api", async (req, res, next) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader) {
-      next();
-      return;
-    }
-    if (!authHeader.startsWith("Bearer ")) {
-      res.status(401).json({ error: "Invalid authorization header." });
-      return;
-    }
-    const token = authHeader.slice("Bearer ".length).trim();
-    if (!token || getApps().length === 0) {
-      res.status(401).json({ error: "Invalid sign-in token." });
-      return;
-    }
-    try {
-      const decoded = await getAdminAuth().verifyIdToken(token);
-      (req as express.Request & { verifiedUid?: string }).verifiedUid =
-        decoded.uid;
-      next();
-    } catch {
-      res
-        .status(401)
-        .json({ error: "Your sign-in session expired. Please sign in again." });
-    }
-  });
 
   app.post("/api/scan-leaf", async (req, res) => {
     try {

@@ -1,320 +1,212 @@
-import React, { useEffect, useState } from "react";
-import type { User } from "firebase/auth";
+import React, { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
   CheckCircle2,
   Download,
-  FileSpreadsheet,
-  FileText,
-  Fingerprint,
+  HardDrive,
   LogOut,
-  ShieldCheck,
-  Sparkles,
-  Trash2,
+  Sprout,
+  Store,
+  Upload,
   UserCircle2,
-  Wifi,
   X,
 } from "lucide-react";
-import type { LanguageCode, PlanTier, WeeklyScanTracker } from "../types/bee";
-import { AUTH_COPY } from "../data/authI18n";
-import { WEEKLY_LIMIT } from "../utils/offlineDb";
-import { getRecordUsage } from "../utils/recordLimits";
-import {
-  exportAllDataCsv,
-  exportAllDataJson,
-  exportAllDataPdf,
-  type FullBeeCloudSnapshot,
-  type ServerBillingStatus,
-  type UserAccountProfile,
-} from "../utils/cloudSync";
-import {
-  isBiometricEnabledOnDevice,
-  isBiometricSupported,
-  registerDeviceBiometric,
-} from "../utils/deviceLock";
-import { PrivacyNoticeModal } from "./PrivacyNoticeModal";
+import type { LanguageCode } from "../types/bee";
+import { BUYER_CATEGORY_OPTIONS, type AccountRole } from "../types/buyer";
+import type { LocalUserProfile } from "../utils/localProfile";
+import { PLAN_SUMMARY_COPY } from "../utils/appLimits";
 
 interface AccountModalProps {
   open: boolean;
   onClose: () => void;
   language: LanguageCode;
   onChangeLanguage: (lang: LanguageCode) => void;
-  user: User | null;
-  profile: UserAccountProfile | null;
-  billingStatus: ServerBillingStatus | null;
-  planTier: PlanTier;
-  weeklyTracker: WeeklyScanTracker;
-  snapshot: FullBeeCloudSnapshot;
-  onSaveProfile: (next: Partial<UserAccountProfile>) => Promise<void>;
-  onSignOut: () => Promise<void>;
-  onOpenAuthScreen: () => void;
-  onDeleteAccountAndData: () => Promise<string | null>;
+  profile: LocalUserProfile | null;
+  onSaveProfile: (next: LocalUserProfile) => void;
+  onSignOut: () => void;
+  onExportJson: () => void;
+  onImportJsonFile: (file: File) => Promise<string>;
 }
+
+const CROP_CHOICES = [
+  "Maize",
+  "Cassava",
+  "Tomato",
+  "Pepper",
+  "Yam",
+  "Rice",
+  "Cocoa",
+  "Plantain",
+  "Beans",
+  "Soya",
+];
 
 export function AccountModal({
   open,
   onClose,
   language,
   onChangeLanguage,
-  user,
   profile,
-  billingStatus,
-  planTier,
-  weeklyTracker,
-  snapshot,
   onSaveProfile,
   onSignOut,
-  onOpenAuthScreen,
-  onDeleteAccountAndData,
+  onExportJson,
+  onImportJsonFile,
 }: AccountModalProps) {
-  const c = AUTH_COPY[language];
-  const [name, setName] = useState(profile?.name || user?.displayName || "");
-  const [phone, setPhone] = useState(profile?.phone || user?.phoneNumber || "");
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [role, setRole] = useState<AccountRole>(profile?.role || "FARMER");
+  const [name, setName] = useState(profile?.name || "");
+  const [phone, setPhone] = useState(profile?.phone || "");
   const [farmLocation, setFarmLocation] = useState(profile?.farmLocation || "");
-  const [farmSize, setFarmSize] = useState(profile?.farmSize || "");
   const [familyFarm, setFamilyFarm] = useState(Boolean(profile?.familyFarm));
-  const [syncWifiOnly, setSyncWifiOnly] = useState(
-    Boolean(profile?.syncWifiOnly)
+  const [businessName, setBusinessName] = useState(profile?.businessName || "");
+  const [buyerType, setBuyerType] = useState(profile?.buyerType || "market_trader");
+  const [location, setLocation] = useState(profile?.location || "");
+  const [areasServed, setAreasServed] = useState(profile?.areasServed || "");
+  const [cropsWanted, setCropsWanted] = useState<string[]>(
+    profile?.cropsWanted?.length ? profile.cropsWanted : ["Maize"]
   );
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
-  const [bioMsg, setBioMsg] = useState<string | null>(null);
-  const [privacyOpen, setPrivacyOpen] = useState(false);
-
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleteText, setDeleteText] = useState("");
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setName(profile?.name || user?.displayName || "");
-    setPhone(profile?.phone || user?.phoneNumber || "");
+    setRole(profile?.role || "FARMER");
+    setName(profile?.name || "");
+    setPhone(profile?.phone || "");
     setFarmLocation(profile?.farmLocation || "");
-    setFarmSize(profile?.farmSize || "");
     setFamilyFarm(Boolean(profile?.familyFarm));
-    setSyncWifiOnly(Boolean(profile?.syncWifiOnly));
-    setSavedNotice(null);
-    setDeleteError(null);
-  }, [open, profile, user]);
+    setBusinessName(profile?.businessName || "");
+    setBuyerType(profile?.buyerType || "market_trader");
+    setLocation(profile?.location || "");
+    setAreasServed(profile?.areasServed || "");
+    setCropsWanted(profile?.cropsWanted?.length ? profile.cropsWanted : ["Maize"]);
+    setNotice(null);
+    setErrorMsg(null);
+    setConfirmSignOut(false);
+  }, [open, profile]);
 
   if (!open) return null;
 
-  const cropUsage = getRecordUsage("crop");
-  const farmUsage = getRecordUsage("farm");
-  const bioSupported = isBiometricSupported();
-  const bioEnabled = isBiometricEnabledOnDevice();
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setSavedNotice(null);
-    try {
-      await onSaveProfile({
-        name: name.trim(),
-        phone: phone.trim(),
-        language,
-        farmLocation: farmLocation.trim(),
-        farmSize: farmSize.trim(),
-        familyFarm,
-        syncWifiOnly,
-      });
-      setSavedNotice(c.profileSaved);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleEnableBio = async () => {
-    const ok = await registerDeviceBiometric(
-      user?.email || user?.phoneNumber || name || "bee-farmer"
+  const toggleCrop = (crop: string) => {
+    setCropsWanted((prev) =>
+      prev.includes(crop) ? prev.filter((item) => item !== crop) : [...prev, crop]
     );
-    setBioMsg(ok ? c.fingerprintReady : c.fingerprintFailed);
   };
 
-  const handleDelete = async () => {
-    if (deleteText.trim().toUpperCase() !== "DELETE") return;
-    setBusy(true);
-    setDeleteError(null);
-    try {
-      const err = await onDeleteAccountAndData();
-      if (err) {
-        setDeleteError(err);
-      } else {
-        setShowDeleteConfirm(false);
-        setDeleteText("");
-        onClose();
-      }
-    } finally {
-      setBusy(false);
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setErrorMsg("Please enter your name.");
+      return;
     }
+    setErrorMsg(null);
+    const now = new Date().toISOString();
+    onSaveProfile({
+      id: profile?.id || `local_${Date.now()}`,
+      role,
+      name: name.trim(),
+      phone: phone.trim(),
+      language,
+      farmLocation: farmLocation.trim(),
+      familyFarm,
+      businessName: businessName.trim(),
+      buyerType,
+      location: location.trim(),
+      areasServed: areasServed.trim(),
+      cropsWanted: cropsWanted.length > 0 ? cropsWanted : ["Maize"],
+      isGuest: false,
+      createdAt: profile?.createdAt || now,
+      updatedAt: now,
+    });
+    setNotice("Profile saved on this phone.");
   };
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/80 p-4 sm:p-6"
+      aria-label="My profile and backup"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
     >
-      <div className="my-4 w-full max-w-2xl rounded-2xl border border-emerald-800 bg-[#0d1712] p-5 sm:p-6 text-emerald-50 space-y-5 shadow-2xl">
+      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-emerald-700/80 bg-[#0d1712] p-5 sm:p-6 space-y-5 shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <UserCircle2 className="h-8 w-8 text-emerald-400 shrink-0" />
+          <div className="flex items-center gap-2.5">
+            <UserCircle2 className="h-7 w-7 text-emerald-400" />
             <div>
-              <h2 className="font-display text-xl font-bold">{c.profileTitle}</h2>
-              <p className="text-sm text-emerald-200/80">{c.profileSubtitle}</p>
+              <h2 className="font-display text-lg font-bold text-emerald-50">
+                My Profile & Settings
+              </h2>
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300 mt-0.5">
+                <HardDrive className="h-3.5 w-3.5" />
+                Saved on this phone
+              </div>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label={c.closeBtn}
-            className="rounded-xl border border-emerald-800 bg-[#070d0a] p-2 text-emerald-200 hover:bg-emerald-950"
+            aria-label="Close"
+            className="rounded-lg border border-emerald-800 bg-[#070d0a] p-1.5 text-emerald-200 hover:bg-emerald-950"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Guest vs Signed-in Banner */}
-        {!user ? (
-          <div className="rounded-2xl border border-amber-500/50 bg-amber-950/30 p-4 space-y-3">
-            <p className="text-sm font-semibold text-amber-100">{c.guestNote}</p>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenAuthScreen();
-              }}
-              className="min-h-[46px] w-full rounded-xl bg-amber-400 px-4 text-sm font-bold text-slate-950 hover:bg-amber-300"
-            >
-              {c.switchAccountBtn}
-            </button>
+        <div className="rounded-xl border border-emerald-900 bg-[#070d0a] p-3 text-xs text-emerald-200/90 space-y-1">
+          <div className="font-semibold text-emerald-100">
+            Your records are saved on this phone. Cloud accounts are coming soon.
           </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-700/60 bg-[#070d0a] px-4 py-3 text-sm">
-            <div>
-              <div className="font-bold text-emerald-100">
-                {profile?.name || user.displayName || "BEE Farmer"}
-              </div>
-              <div className="text-xs text-emerald-300/80">
-                {user.phoneNumber || user.email || user.uid}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => void onSignOut()}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-950/50 px-3 text-xs font-bold text-emerald-100 hover:bg-emerald-900"
-            >
-              <LogOut className="h-4 w-4" />
-              {c.signOutBtn}
-            </button>
+          <div>{PLAN_SUMMARY_COPY[language]}</div>
+        </div>
+
+        {notice && (
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-950/50 px-3 py-2.5 text-xs font-semibold text-emerald-100">
+            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+            <span>{notice}</span>
+          </div>
+        )}
+        {errorMsg && (
+          <div className="rounded-xl border border-red-500/50 bg-red-950/40 px-3 py-2.5 text-xs font-semibold text-red-100">
+            {errorMsg}
           </div>
         )}
 
-        {/* Plan & Limits Summary (read from server billing/status when available) */}
-        <section className="rounded-2xl border border-emerald-900 bg-[#070d0a] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="inline-flex items-center gap-2 text-sm font-bold text-emerald-100">
-              <Sparkles className="h-4 w-4 text-amber-400" />
-              {c.planSectionTitle}
-            </h3>
-            <span
-              className={`rounded-lg px-2.5 py-0.5 font-mono text-xs font-bold ${
-                planTier === "PRO"
-                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/50"
-                  : "bg-amber-950/40 text-amber-200 border border-amber-500/40"
-              }`}
-            >
-              {planTier}
-            </span>
-          </div>
-          <div className="grid gap-2.5 sm:grid-cols-2 text-sm">
-            <div className="rounded-xl border border-emerald-900/70 bg-[#0d1712] px-3 py-2.5">
-              <div className="text-xs text-emerald-300/80">{c.planExpiryLabel}</div>
-              <div className="font-bold text-emerald-50">
-                {billingStatus?.planExpiresAt
-                  ? billingStatus.planExpiresAt.slice(0, 10)
-                  : c.noExpiryLabel}
-              </div>
+        <form onSubmit={handleSave} className="space-y-4">
+          {/* Switch Role */}
+          <div>
+            <div className="text-xs font-bold uppercase tracking-wider text-emerald-300/80 mb-2">
+              Mode (switch anytime)
             </div>
-            <div className="rounded-xl border border-emerald-900/70 bg-[#0d1712] px-3 py-2.5">
-              <div className="text-xs text-emerald-300/80">{c.weeklyScansLabel}</div>
-              <div className="font-bold text-emerald-50 tabular-nums">
-                {Math.max(
-                  weeklyTracker.count,
-                  billingStatus?.weeklyScanCount || 0
-                )}{" "}
-                / {WEEKLY_LIMIT}
-              </div>
-            </div>
-            <div className="rounded-xl border border-emerald-900/70 bg-[#0d1712] px-3 py-2.5">
-              <div className="text-xs text-emerald-300/80">{c.cropRecordsLabel}</div>
-              <div className="font-bold text-emerald-50 tabular-nums">
-                {Math.max(cropUsage.used, billingStatus?.cropRecordsUsed || 0)} /{" "}
-                {cropUsage.limit}
-              </div>
-            </div>
-            <div className="rounded-xl border border-emerald-900/70 bg-[#0d1712] px-3 py-2.5">
-              <div className="text-xs text-emerald-300/80">{c.farmRecordsLabel}</div>
-              <div className="font-bold text-emerald-50 tabular-nums">
-                {Math.max(farmUsage.used, billingStatus?.farmRecordsUsed || 0)} /{" "}
-                {farmUsage.limit}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Editable Profile Form */}
-        <form onSubmit={(e) => void handleSave(e)} className="space-y-3 text-sm">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-semibold text-emerald-200 mb-1">
-                {c.nameLabel}
-              </label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-emerald-50"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-emerald-200 mb-1">
-                {c.phoneLabel}
-              </label>
-              <input
-                type="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-emerald-50"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-emerald-200 mb-1">
-                {c.farmLocationLabel}
-              </label>
-              <input
-                type="text"
-                value={farmLocation}
-                onChange={(e) => setFarmLocation(e.target.value)}
-                placeholder="e.g. Oyo, Akinyele, Moniya"
-                className="min-h-[44px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-emerald-50"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-emerald-200 mb-1">
-                {c.farmSizeLabel}
-              </label>
-              <input
-                type="text"
-                value={farmSize}
-                onChange={(e) => setFarmSize(e.target.value)}
-                placeholder="e.g. 2 hectares"
-                className="min-h-[44px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-emerald-50"
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setRole("FARMER")}
+                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border text-sm font-bold ${
+                  role === "FARMER"
+                    ? "border-emerald-400 bg-emerald-500/20 text-emerald-100"
+                    : "border-emerald-900 bg-[#070d0a] text-emerald-200/80"
+                }`}
+              >
+                <Sprout className="h-4 w-4 text-emerald-400" />
+                Farmer
+              </button>
+              <button
+                type="button"
+                onClick={() => setRole("BUYER")}
+                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border text-sm font-bold ${
+                  role === "BUYER"
+                    ? "border-amber-400 bg-amber-500/20 text-amber-100"
+                    : "border-emerald-900 bg-[#070d0a] text-emerald-200/80"
+                }`}
+              >
+                <Store className="h-4 w-4 text-amber-300" />
+                Buyer
+              </button>
             </div>
           </div>
 
+          {/* Language */}
           <div className="grid grid-cols-4 gap-1.5 rounded-xl border border-emerald-900 bg-[#070d0a] p-1">
             {(["EN", "YO", "IG", "HA"] as const).map((code) => (
               <button
@@ -324,7 +216,7 @@ export function AccountModal({
                 className={`min-h-[38px] rounded-lg font-mono text-xs font-bold ${
                   language === code
                     ? "bg-emerald-500 text-slate-950"
-                    : "text-emerald-200 hover:bg-emerald-950"
+                    : "text-emerald-200"
                 }`}
               >
                 {code}
@@ -332,179 +224,216 @@ export function AccountModal({
             ))}
           </div>
 
-          <label className="flex items-start gap-3 rounded-xl border border-emerald-900 bg-[#070d0a] p-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={familyFarm}
-              onChange={(e) => setFamilyFarm(e.target.checked)}
-              className="mt-0.5 h-5 w-5 accent-emerald-500 shrink-0"
-            />
-            <span>
-              <strong className="block text-emerald-100">{c.familyFarmLabel}</strong>
-              <span className="text-xs text-emerald-300/80">{c.familyFarmHint}</span>
-            </span>
-          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-emerald-200 mb-1">
+                Name *
+              </label>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="min-h-[44px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-sm text-emerald-50"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-emerald-200 mb-1">
+                Phone
+              </label>
+              <input
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="min-h-[44px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-sm text-emerald-50"
+              />
+            </div>
+          </div>
 
-          <label className="flex items-start gap-3 rounded-xl border border-emerald-900 bg-[#070d0a] p-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={syncWifiOnly}
-              onChange={(e) => setSyncWifiOnly(e.target.checked)}
-              className="mt-0.5 h-5 w-5 accent-emerald-500 shrink-0"
-            />
-            <span>
-              <strong className="inline-flex items-center gap-1.5 text-emerald-100">
-                <Wifi className="h-4 w-4 text-emerald-400" />
-                {c.wifiOnlyLabel}
-              </strong>
-              <span className="block text-xs text-emerald-300/80">
-                {c.wifiOnlyHint}
-              </span>
-            </span>
-          </label>
-
-          {savedNotice && (
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-950/50 px-3 py-2 text-xs font-bold text-emerald-100">
-              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-              {savedNotice}
+          {role === "FARMER" ? (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-emerald-200 mb-1">
+                  Farm location
+                </label>
+                <input
+                  value={farmLocation}
+                  onChange={(e) => setFarmLocation(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-sm text-emerald-50"
+                />
+              </div>
+              <label className="flex items-center gap-2.5 rounded-xl border border-emerald-800 bg-[#070d0a] p-3 text-xs font-semibold text-emerald-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={familyFarm}
+                  onChange={(e) => setFamilyFarm(e.target.checked)}
+                  className="h-4 w-4 accent-emerald-500"
+                />
+                I farm for my family (+50 free scans & records)
+              </label>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-emerald-200 mb-1">
+                    Business name
+                  </label>
+                  <input
+                    value={businessName}
+                    onChange={(e) => setBusinessName(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-sm text-emerald-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-emerald-200 mb-1">
+                    Buyer type
+                  </label>
+                  <select
+                    value={buyerType}
+                    onChange={(e) => setBuyerType(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-sm text-emerald-50"
+                  >
+                    {BUYER_CATEGORY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-emerald-200 mb-1">
+                    Location
+                  </label>
+                  <input
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-sm text-emerald-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-emerald-200 mb-1">
+                    Areas served
+                  </label>
+                  <input
+                    value={areasServed}
+                    onChange={(e) => setAreasServed(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-sm text-emerald-50"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {CROP_CHOICES.map((crop) => (
+                  <button
+                    key={crop}
+                    type="button"
+                    onClick={() => toggleCrop(crop)}
+                    className={`min-h-[34px] rounded-lg border px-2.5 text-xs font-bold ${
+                      cropsWanted.includes(crop)
+                        ? "border-amber-400 bg-amber-400 text-slate-950"
+                        : "border-emerald-800 bg-[#070d0a] text-emerald-200"
+                    }`}
+                  >
+                    {crop}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
           <button
             type="submit"
-            disabled={busy}
-            className="min-h-[46px] w-full rounded-xl bg-emerald-500 px-4 font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+            className="min-h-[48px] w-full rounded-xl bg-emerald-500 px-4 text-sm font-bold text-slate-950 hover:bg-emerald-400"
           >
-            {c.saveProfileBtn}
+            Save profile
           </button>
         </form>
 
-        {/* Biometric lock setup */}
-        {bioSupported && (
-          <div className="rounded-xl border border-emerald-900 bg-[#070d0a] p-3.5 space-y-2">
-            <button
-              type="button"
-              onClick={() => void handleEnableBio()}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-emerald-600/60 bg-emerald-950/50 px-4 text-sm font-bold text-emerald-100 hover:bg-emerald-900"
-            >
-              <Fingerprint className="h-4 w-4 text-emerald-400" />
-              {bioEnabled ? c.fingerprintReady : c.fingerprintSetupBtn}
-            </button>
-            {bioMsg && (
-              <p className="text-xs text-emerald-200">{bioMsg}</p>
-            )}
+        {/* Manual Backup: Export / Import JSON */}
+        <div className="border-t border-emerald-900 pt-4 space-y-2.5">
+          <div className="text-xs font-bold uppercase tracking-wider text-emerald-300/80">
+            Manual backup
           </div>
-        )}
-
-        {/* Privacy & Data Exports */}
-        <section className="rounded-2xl border border-emerald-900 bg-[#070d0a] p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="inline-flex items-center gap-2 text-sm font-bold text-emerald-100">
-              <ShieldCheck className="h-4 w-4 text-emerald-400" />
-              {c.privacySectionTitle}
-            </h3>
+          <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={() => setPrivacyOpen(true)}
-              className="text-xs font-bold text-emerald-300 underline"
-            >
-              {c.privacyLink}
-            </button>
-          </div>
-
-          <div className="grid gap-2 sm:grid-cols-3">
-            <button
-              type="button"
-              onClick={() => exportAllDataPdf(profile, snapshot)}
-              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-emerald-700 bg-[#0d1712] px-3 text-xs font-bold text-emerald-100 hover:bg-emerald-950"
-            >
-              <FileText className="h-4 w-4 text-emerald-400" />
-              {c.downloadPdfBtn}
-            </button>
-            <button
-              type="button"
-              onClick={() => exportAllDataCsv(snapshot)}
-              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-emerald-700 bg-[#0d1712] px-3 text-xs font-bold text-emerald-100 hover:bg-emerald-950"
-            >
-              <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
-              {c.downloadCsvBtn}
-            </button>
-            <button
-              type="button"
-              onClick={() => exportAllDataJson(profile, snapshot)}
-              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-emerald-700 bg-[#0d1712] px-3 text-xs font-bold text-emerald-100 hover:bg-emerald-950"
+              onClick={() => {
+                onExportJson();
+                setNotice("Backup downloaded as JSON.");
+              }}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-emerald-600/70 bg-[#070d0a] px-3 text-xs font-bold text-emerald-100 hover:bg-emerald-950"
             >
               <Download className="h-4 w-4 text-emerald-400" />
-              {c.downloadJsonBtn}
+              Export my data
             </button>
-          </div>
-
-          {/* Delete Account & Data */}
-          {!showDeleteConfirm ? (
             <button
               type="button"
-              onClick={() => setShowDeleteConfirm(true)}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-red-900/70 bg-red-950/30 px-4 text-xs font-bold text-red-200 hover:bg-red-950/60"
+              onClick={() => fileRef.current?.click()}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-emerald-600/70 bg-[#070d0a] px-3 text-xs font-bold text-emerald-100 hover:bg-emerald-950"
             >
-              <Trash2 className="h-4 w-4" />
-              {c.deleteAccountBtn}
+              <Upload className="h-4 w-4 text-emerald-400" />
+              Import my data
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (!file) return;
+                setErrorMsg(null);
+                try {
+                  const msg = await onImportJsonFile(file);
+                  setNotice(msg);
+                } catch (err) {
+                  setErrorMsg(
+                    err instanceof Error ? err.message : "Could not import backup file."
+                  );
+                }
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Sign Out with Confirmation */}
+        <div className="border-t border-emerald-900 pt-4">
+          {!confirmSignOut ? (
+            <button
+              type="button"
+              onClick={() => setConfirmSignOut(true)}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-500/40 bg-red-950/25 px-4 text-sm font-bold text-red-200 hover:bg-red-950/50"
+            >
+              <LogOut className="h-4 w-4" />
+              Sign out
             </button>
           ) : (
-            <div className="rounded-xl border border-red-500/50 bg-red-950/40 p-4 space-y-3 text-sm">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="h-5 w-5 shrink-0 text-red-300 mt-0.5" />
-                <div>
-                  <strong className="block text-red-100">
-                    {c.deleteConfirmTitle}
-                  </strong>
-                  <p className="text-xs text-red-100/90 mt-1">
-                    {c.deleteConfirmBody}
-                  </p>
-                </div>
+            <div className="rounded-xl border border-red-500/50 bg-red-950/35 p-3 space-y-2.5 text-xs text-red-100">
+              <div className="font-bold">
+                Clear your profile on this phone? Your saved farm records stay safe unless you export/clear storage.
               </div>
-              <input
-                type="text"
-                value={deleteText}
-                onChange={(e) => setDeleteText(e.target.value)}
-                placeholder={c.deleteConfirmInput}
-                className="min-h-[44px] w-full rounded-xl border border-red-700 bg-[#070d0a] px-3 text-sm text-red-50"
-              />
-              {deleteError && (
-                <p className="text-xs font-semibold text-amber-200">
-                  {deleteError}
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2">
+              <div className="flex gap-2">
                 <button
                   type="button"
-                  disabled={busy || deleteText.trim().toUpperCase() !== "DELETE"}
-                  onClick={() => void handleDelete()}
-                  className="min-h-[44px] rounded-xl bg-red-600 px-4 text-xs font-bold text-white hover:bg-red-500 disabled:opacity-50"
+                  onClick={() => setConfirmSignOut(false)}
+                  className="min-h-[38px] flex-1 rounded-lg border border-red-400/50 bg-[#070d0a] font-semibold"
                 >
-                  {c.deleteConfirmBtn}
+                  Cancel
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    setShowDeleteConfirm(false);
-                    setDeleteText("");
-                    setDeleteError(null);
+                    onSignOut();
+                    onClose();
                   }}
-                  className="min-h-[44px] rounded-xl border border-emerald-800 px-4 text-xs font-semibold text-emerald-100"
+                  className="min-h-[38px] flex-1 rounded-lg bg-red-500 font-bold text-white"
                 >
-                  {c.cancelBtn}
+                  Yes, sign out
                 </button>
               </div>
             </div>
           )}
-        </section>
+        </div>
       </div>
-
-      <PrivacyNoticeModal
-        open={privacyOpen}
-        language={language}
-        onClose={() => setPrivacyOpen(false)}
-      />
     </div>
   );
 }

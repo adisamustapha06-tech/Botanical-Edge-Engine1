@@ -1,324 +1,230 @@
-import React, { useEffect, useRef, useState } from "react";
-import {
-  createUserWithEmailAndPassword,
-  RecaptchaVerifier,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signInWithPhoneNumber,
-  signInWithPopup,
-  updateProfile,
-  type ConfirmationResult,
-  type User,
-} from "firebase/auth";
+import React, { useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
-  CheckCircle2,
-  Mail,
-  Phone,
-  ShieldCheck,
+  HardDrive,
   Sprout,
-  WifiOff,
+  Store,
   X,
 } from "lucide-react";
 import type { LanguageCode } from "../types/bee";
+import { BUYER_CATEGORY_OPTIONS, type AccountRole } from "../types/buyer";
 import {
-  BUYER_CATEGORY_OPTIONS,
-  type AccountRole,
-  type BuyerAccountProfile,
-} from "../types/buyer";
-import { AUTH_COPY } from "../data/authI18n";
-import { auth, googleProvider, mapAuthError } from "../utils/firebase";
-import { PrivacyNoticeModal } from "./PrivacyNoticeModal";
+  createGuestProfile,
+  saveLocalProfile,
+  type LocalUserProfile,
+} from "../utils/localProfile";
 
 interface AuthScreenProps {
   language: LanguageCode;
-  isOnline: boolean;
+  initialProfile?: LocalUserProfile | null;
   onChangeLanguage: (lang: LanguageCode) => void;
-  onAuthenticated: (
-    user: User,
-    meta: {
-      isNewUser: boolean;
-      name?: string;
-      phone?: string;
-      accountRole?: AccountRole;
-      buyerProfile?: Omit<
-        BuyerAccountProfile,
-        "ownerId" | "verified" | "verifiedAt" | "adminNote"
-      >;
-      privacyAcceptedAt: string;
-    }
-  ) => void;
-  onContinueGuest: () => void;
+  onComplete: (profile: LocalUserProfile) => void;
   onClose?: () => void;
 }
 
+const CROP_CHOICES = [
+  "Maize",
+  "Cassava",
+  "Tomato",
+  "Pepper",
+  "Yam",
+  "Rice",
+  "Cocoa",
+  "Plantain",
+  "Beans",
+  "Soya",
+];
+
+const COPY: Record<
+  LanguageCode,
+  {
+    title: string;
+    subtitle: string;
+    iamFarmer: string;
+    iamBuyer: string;
+    nameLabel: string;
+    namePlaceholder: string;
+    nameRequiredError: string;
+    phoneLabel: string;
+    phoneOptional: string;
+    farmLocationLabel: string;
+    familyFarmLabel: string;
+    businessNameLabel: string;
+    buyerTypeLabel: string;
+    buyerLocationLabel: string;
+    areasServedLabel: string;
+    cropsWantedLabel: string;
+    continueBtn: string;
+    guestBtn: string;
+    localOnlyNote: string;
+  }
+> = {
+  EN: {
+    title: "Welcome to BEE",
+    subtitle: "Set up your profile on this phone to get started. No password needed.",
+    iamFarmer: "I am a Farmer",
+    iamBuyer: "I am a Buyer",
+    nameLabel: "Your name",
+    namePlaceholder: "Enter your full name",
+    nameRequiredError: "Please enter your name before tapping Continue.",
+    phoneLabel: "Phone number",
+    phoneOptional: "(optional)",
+    farmLocationLabel: "Farm location (State, LGA or town)",
+    familyFarmLabel: "I farm for my family",
+    businessNameLabel: "Business name",
+    buyerTypeLabel: "Buyer type",
+    buyerLocationLabel: "Location (State, LGA or market)",
+    areasServedLabel: "Areas served",
+    cropsWantedLabel: "Crops you want to buy",
+    continueBtn: "Continue",
+    guestBtn: "Continue without an account",
+    localOnlyNote:
+      "Your records are saved on this phone. Cloud accounts are coming soon.",
+  },
+  YO: {
+    title: "Káàbọ̀ sí BEE",
+    subtitle: "Ṣètò profaili rẹ lórí fóònù yìí láti bẹ̀rẹ̀. Kò nílò ọ̀rọ̀ aṣínà.",
+    iamFarmer: "Àgbẹ̀ ni mí",
+    iamBuyer: "Olùrà ni mí",
+    nameLabel: "Orúkọ rẹ",
+    namePlaceholder: "Kọ orúkọ rẹ ní kíkún",
+    nameRequiredError: "Jọ̀wọ́ kọ orúkọ rẹ kí o tó tẹ Tẹ̀síwájú.",
+    phoneLabel: "Nọ́ńbà fóònù",
+    phoneOptional: "(kò pọndandan)",
+    farmLocationLabel: "Ibùdó oko (Ìpínlẹ̀, LGA tàbí ìlú)",
+    familyFarmLabel: "Mo ń dá oko fún ẹbí mi",
+    businessNameLabel: "Orúkọ iṣẹ́ òwò",
+    buyerTypeLabel: "Irú olùrà",
+    buyerLocationLabel: "Ibùdó (Ìpínlẹ̀, LGA tàbí ọjà)",
+    areasServedLabel: "Àwọn agbègbè tí o ń ṣiṣẹ́ sí",
+    cropsWantedLabel: "Àwọn irúgbìn tí o fẹ́ rà",
+    continueBtn: "Tẹ̀síwájú",
+    guestBtn: "Tẹ̀síwájú láìní àkọọ́lẹ̀",
+    localOnlyNote:
+      "Àwọn àkọsílẹ̀ rẹ wà lórí fóònù yìí. Àkọọ́lẹ̀ àwọsánmà ń bọ̀ láìpẹ́.",
+  },
+  IG: {
+    title: "Nnọọ na BEE",
+    subtitle: "Hazie profaịlụ gị na ekwentị a iji malite. Enweghị paswọọdụ dị mkpa.",
+    iamFarmer: "Abụ m Onye Ọrụ Ugbo",
+    iamBuyer: "Abụ m Onye Na-azụ Ihe",
+    nameLabel: "Aha gị",
+    namePlaceholder: "Tinye aha gị zuru ezu",
+    nameRequiredError: "Biko tinye aha gị tupu ị pịa Gaa n'ihu.",
+    phoneLabel: "Nọmba ekwentị",
+    phoneOptional: "(ọ bụghị iwu)",
+    farmLocationLabel: "Ebe ubi dị (Steeti, LGA ma ọ bụ obodo)",
+    familyFarmLabel: "Ana m akọ ugbo maka ezinụlọ m",
+    businessNameLabel: "Aha azụmahịa",
+    buyerTypeLabel: "Ụdị onye zụrụ ihe",
+    buyerLocationLabel: "Ebe ị nọ (Steeti, LGA ma ọ bụ ahịa)",
+    areasServedLabel: "Mpaghara ị na-arụ ọrụ",
+    cropsWantedLabel: "Ihe ọkụkụ ị chọrọ ịzụta",
+    continueBtn: "Gaa n'ihu",
+    guestBtn: "Gaa n'ihu na-enweghị akaụntụ",
+    localOnlyNote:
+      "Your records are saved on this phone. Cloud accounts are coming soon.",
+  },
+  HA: {
+    title: "Barka da zuwa BEE",
+    subtitle: "Saita bayaninka a wannan waya don farawa. Ba a buƙatar kalmar sirri.",
+    iamFarmer: "Ni Manomi ne",
+    iamBuyer: "Ni Mai Saye ne",
+    nameLabel: "Sunanka",
+    namePlaceholder: "Shigar da cikakken sunanka",
+    nameRequiredError: "Da fatan za a shigar da sunanka kafin danna Ci gaba.",
+    phoneLabel: "Lambar waya",
+    phoneOptional: "(ba dole ba)",
+    farmLocationLabel: "Wurin gona (Jiha, LGA ko gari)",
+    familyFarmLabel: "Ina noma don iyalina",
+    businessNameLabel: "Sunan kasuwanci",
+    buyerTypeLabel: "Nau'in mai saye",
+    buyerLocationLabel: "Wuri (Jiha, LGA ko kasuwa)",
+    areasServedLabel: "Yankunan da kake aiki",
+    cropsWantedLabel: "Amfanin gona da kake son saya",
+    continueBtn: "Ci gaba",
+    guestBtn: "Ci gaba ba tare da asusu ba",
+    localOnlyNote:
+      "Your records are saved on this phone. Cloud accounts are coming soon.",
+  },
+};
+
 export function AuthScreen({
   language,
-  isOnline,
+  initialProfile,
   onChangeLanguage,
-  onAuthenticated,
-  onContinueGuest,
+  onComplete,
   onClose,
 }: AuthScreenProps) {
-  const c = AUTH_COPY[language];
-  const [method, setMethod] = useState<"phone" | "email">("phone");
-  const [emailMode, setEmailMode] = useState<"signin" | "signup">("signin");
-
-  // Shared inputs
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("+234");
-  const [smsCode, setSmsCode] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [privacyTicked, setPrivacyTicked] = useState(false);
-  const [privacyOpen, setPrivacyOpen] = useState(false);
-
-  // Account role & buyer profile fields
-  const [accountRole, setAccountRole] = useState<AccountRole>("FARMER");
-  const [buyerBusinessName, setBuyerBusinessName] = useState("");
-  const [buyerType, setBuyerType] = useState("market_trader");
-  const [buyerState, setBuyerState] = useState("");
-  const [buyerLga, setBuyerLga] = useState("");
-  const [buyerAreasServed, setBuyerAreasServed] = useState("");
-  const [buyerCropsText, setBuyerCropsText] = useState("Maize, Cassava");
-  const [buyerQtyNeeded, setBuyerQtyNeeded] = useState("50 bags");
-  const [buyerQualityWanted, setBuyerQualityWanted] = useState("Any");
-
-  const buildBuyerMeta = (resolvedName: string, resolvedPhone: string) => {
-    if (accountRole !== "BUYER" || !buyerBusinessName.trim()) return undefined;
-    const crops = buyerCropsText
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    return {
-      name: resolvedName || "Buyer",
-      businessName: buyerBusinessName.trim(),
-      buyerType,
-      state: buyerState.trim() || "Oyo",
-      lga: buyerLga.trim() || "Ibadan",
-      areasServed: buyerAreasServed.trim() || buyerState.trim() || "Nearby",
-      phone: resolvedPhone,
-      cropsWanted: crops.length > 0 ? crops : ["Maize"],
-      quantityNeeded: buyerQtyNeeded.trim() || "Any",
-      qualityWanted: buyerQualityWanted,
-    };
-  };
-
-  // Flow states
-  const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(
-    null
+  const c = COPY[language];
+  const [role, setRole] = useState<AccountRole>(initialProfile?.role || "FARMER");
+  const [name, setName] = useState(
+    initialProfile && !initialProfile.isGuest ? initialProfile.name : ""
   );
-  const [resendTimer, setResendTimer] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [phone, setPhone] = useState(initialProfile?.phone || "");
+  const [farmLocation, setFarmLocation] = useState(initialProfile?.farmLocation || "");
+  const [familyFarm, setFamilyFarm] = useState(Boolean(initialProfile?.familyFarm));
+
+  // Buyer fields
+  const [businessName, setBusinessName] = useState(initialProfile?.businessName || "");
+  const [buyerType, setBuyerType] = useState(initialProfile?.buyerType || "market_trader");
+  const [location, setLocation] = useState(initialProfile?.location || "");
+  const [areasServed, setAreasServed] = useState(initialProfile?.areasServed || "");
+  const [cropsWanted, setCropsWanted] = useState<string[]>(
+    initialProfile?.cropsWanted?.length ? initialProfile.cropsWanted : ["Maize"]
+  );
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
-  const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
-  const recaptchaContainerId = "bee-phone-recaptcha";
-
-  useEffect(() => {
-    if (resendTimer <= 0) return;
-    const id = window.setInterval(() => {
-      setResendTimer((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [resendTimer]);
-
-  useEffect(() => {
-    return () => {
-      try {
-        recaptchaRef.current?.clear();
-      } catch {
-        // Ignore cleanup errors
-      }
-      recaptchaRef.current = null;
-    };
-  }, []);
-
-  const formatPhoneE164 = (raw: string): string => {
-    const cleaned = raw.replace(/[\s()-]/g, "");
-    if (cleaned.startsWith("+")) return cleaned;
-    if (cleaned.startsWith("0") && cleaned.length === 11) {
-      return `+234${cleaned.slice(1)}`;
-    }
-    return `+234${cleaned}`;
+  const toggleCrop = (crop: string) => {
+    setCropsWanted((prev) =>
+      prev.includes(crop) ? prev.filter((item) => item !== crop) : [...prev, crop]
+    );
   };
 
-  const ensureRecaptcha = (): RecaptchaVerifier => {
-    if (recaptchaRef.current) {
-      try {
-        recaptchaRef.current.clear();
-      } catch {
-        // Ignore
-      }
+  const handleContinue = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setErrorMsg(c.nameRequiredError);
+      return;
     }
-    recaptchaRef.current = new RecaptchaVerifier(auth, recaptchaContainerId, {
-      size: "invisible",
+    setErrorMsg(null);
+    const now = new Date().toISOString();
+    const saved = saveLocalProfile({
+      id: initialProfile?.id || `local_${Date.now()}`,
+      role,
+      name: name.trim(),
+      phone: phone.trim(),
+      language,
+      farmLocation: farmLocation.trim(),
+      familyFarm,
+      businessName: businessName.trim(),
+      buyerType,
+      location: location.trim(),
+      areasServed: areasServed.trim(),
+      cropsWanted: cropsWanted.length > 0 ? cropsWanted : ["Maize"],
+      isGuest: false,
+      createdAt: initialProfile?.createdAt || now,
+      updatedAt: now,
     });
-    return recaptchaRef.current;
+    onComplete(saved);
   };
 
-  const handleSendSmsCode = async (e?: React.FormEvent) => {
-    e?.preventDefault();
+  const handleGuest = () => {
     setErrorMsg(null);
-    setInfoMsg(null);
-    if (!privacyTicked && !confirmation) {
-      setErrorMsg(c.privacyRequiredError);
-      return;
-    }
-    const formatted = formatPhoneE164(phone);
-    if (formatted.length < 11) {
-      setErrorMsg(
-        mapAuthError({ code: "auth/invalid-phone-number" }, language)
-      );
-      return;
-    }
-    setBusy(true);
-    try {
-      const verifier = ensureRecaptcha();
-      const result = await signInWithPhoneNumber(auth, formatted, verifier);
-      setConfirmation(result);
-      setResendTimer(45);
-      setSmsCode("");
-    } catch (err) {
-      setErrorMsg(mapAuthError(err, language));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifyCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!confirmation) return;
-    setErrorMsg(null);
-    setBusy(true);
-    try {
-      const cred = await confirmation.confirm(smsCode.trim());
-      if (name.trim() && !cred.user.displayName) {
-        try {
-          await updateProfile(cred.user, { displayName: name.trim() });
-        } catch {
-          // Non-fatal
-        }
-      }
-      const resolvedName = name.trim() || cred.user.displayName || "";
-      const resolvedPhone = cred.user.phoneNumber || formatPhoneE164(phone);
-      onAuthenticated(cred.user, {
-        isNewUser:
-          cred.user.metadata.creationTime === cred.user.metadata.lastSignInTime,
-        name: resolvedName,
-        phone: resolvedPhone,
-        accountRole,
-        buyerProfile: buildBuyerMeta(resolvedName, resolvedPhone),
-        privacyAcceptedAt: new Date().toISOString(),
-      });
-    } catch (err) {
-      setErrorMsg(mapAuthError(err, language));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleEmailSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setInfoMsg(null);
-    if (emailMode === "signup" && !privacyTicked) {
-      setErrorMsg(c.privacyRequiredError);
-      return;
-    }
-    setBusy(true);
-    try {
-      if (emailMode === "signup") {
-        const cred = await createUserWithEmailAndPassword(
-          auth,
-          email.trim(),
-          password
-        );
-        if (name.trim()) {
-          try {
-            await updateProfile(cred.user, { displayName: name.trim() });
-          } catch {
-            // Non-fatal
-          }
-        }
-        const resolvedName = name.trim() || "";
-        const resolvedPhone = phone.trim();
-        onAuthenticated(cred.user, {
-          isNewUser: true,
-          name: resolvedName,
-          phone: resolvedPhone,
-          accountRole,
-          buyerProfile: buildBuyerMeta(resolvedName, resolvedPhone),
-          privacyAcceptedAt: new Date().toISOString(),
-        });
-      } else {
-        const cred = await signInWithEmailAndPassword(
-          auth,
-          email.trim(),
-          password
-        );
-        onAuthenticated(cred.user, {
-          isNewUser: false,
-          name: cred.user.displayName || "",
-          accountRole,
-          privacyAcceptedAt: new Date().toISOString(),
-        });
-      }
-    } catch (err) {
-      setErrorMsg(mapAuthError(err, language));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleForgotPassword = async () => {
-    setErrorMsg(null);
-    setInfoMsg(null);
-    if (!email.trim()) {
-      setErrorMsg(mapAuthError({ code: "auth/invalid-email" }, language));
-      return;
-    }
-    setBusy(true);
-    try {
-      await sendPasswordResetEmail(auth, email.trim());
-      setInfoMsg(c.resetSentMsg);
-    } catch (err) {
-      setErrorMsg(mapAuthError(err, language));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setErrorMsg(null);
-    setInfoMsg(null);
-    setBusy(true);
-    try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      const resolvedName = cred.user.displayName || "";
-      const resolvedPhone = cred.user.phoneNumber || phone.trim();
-      onAuthenticated(cred.user, {
-        isNewUser:
-          cred.user.metadata.creationTime === cred.user.metadata.lastSignInTime,
-        name: resolvedName,
-        phone: resolvedPhone,
-        accountRole,
-        buyerProfile: buildBuyerMeta(resolvedName, resolvedPhone),
-        privacyAcceptedAt: new Date().toISOString(),
-      });
-    } catch (err) {
-      setErrorMsg(mapAuthError(err, language));
-    } finally {
-      setBusy(false);
-    }
+    const guest = createGuestProfile(role, language);
+    onComplete(guest);
   };
 
   return (
     <div className="min-h-screen bg-[#070d0a] text-emerald-50 flex flex-col items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-lg rounded-2xl border border-emerald-800/80 bg-[#0d1712] p-5 sm:p-7 shadow-2xl space-y-5">
-        {/* Top bar: brand + language switcher */}
+      <form
+        onSubmit={handleContinue}
+        noValidate
+        className="w-full max-w-lg rounded-2xl border border-emerald-800/80 bg-[#0d1712] p-5 sm:p-7 shadow-2xl space-y-5"
+      >
+        {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-950/70">
@@ -328,7 +234,7 @@ export function AuthScreen({
               <span className="font-mono text-xs font-bold tracking-wider text-emerald-400">
                 BEE v2.4
               </span>
-              <h1 className="font-display text-xl font-bold text-emerald-50 leading-tight">
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-emerald-50 leading-tight">
                 {c.title}
               </h1>
             </div>
@@ -337,7 +243,7 @@ export function AuthScreen({
             <button
               type="button"
               onClick={onClose}
-              aria-label={c.closeBtn}
+              aria-label="Close"
               className="rounded-xl border border-emerald-800 bg-[#070d0a] p-2 text-emerald-200 hover:bg-emerald-950"
             >
               <X className="h-5 w-5" />
@@ -345,11 +251,9 @@ export function AuthScreen({
           )}
         </div>
 
-        <p className="text-sm leading-relaxed text-emerald-100/85">
-          {c.subtitle}
-        </p>
+        <p className="text-sm leading-relaxed text-emerald-100/85">{c.subtitle}</p>
 
-        {/* Language picker */}
+        {/* Language Picker */}
         <div
           role="group"
           aria-label="Language"
@@ -371,439 +275,236 @@ export function AuthScreen({
           ))}
         </div>
 
-        {!isOnline && (
-          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/50 bg-amber-950/35 p-3 text-sm text-amber-100">
-            <WifiOff className="h-5 w-5 shrink-0 text-amber-300 mt-0.5" />
-            <span>{c.offlineAuthHint}</span>
-          </div>
-        )}
-
-        {/* Account Type: Farmer or Buyer */}
-        <div className="space-y-1.5">
-          <div className="text-xs font-bold uppercase tracking-wider text-emerald-300/85">
-            Account type
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setAccountRole("FARMER")}
-              className={`min-h-[44px] rounded-xl border text-sm font-bold ${
-                accountRole === "FARMER"
-                  ? "border-emerald-400 bg-emerald-500/20 text-emerald-100"
-                  : "border-emerald-900 bg-[#070d0a] text-emerald-200/80"
-              }`}
-            >
-              Farmer
-            </button>
-            <button
-              type="button"
-              onClick={() => setAccountRole("BUYER")}
-              className={`min-h-[44px] rounded-xl border text-sm font-bold ${
-                accountRole === "BUYER"
-                  ? "border-amber-400 bg-amber-500/20 text-amber-100"
-                  : "border-emerald-900 bg-[#070d0a] text-emerald-200/80"
-              }`}
-            >
-              Buyer
-            </button>
-          </div>
-          {accountRole === "BUYER" && (
-            <div className="rounded-xl border border-amber-500/40 bg-[#070d0a] p-3 space-y-2.5 text-xs">
-              <p className="text-amber-100/90">
-                Buyers start as <strong>Not yet verified</strong> until reviewed by the BEE admin.
-              </p>
-              <input
-                value={buyerBusinessName}
-                onChange={(e) => setBuyerBusinessName(e.target.value)}
-                placeholder="Business name (e.g. Lagos Grain Mill)"
-                className="min-h-[42px] w-full rounded-lg border border-emerald-900 bg-[#0d1712] px-3 text-sm text-emerald-50"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <select
-                  value={buyerType}
-                  onChange={(e) => setBuyerType(e.target.value)}
-                  className="min-h-[42px] rounded-lg border border-emerald-900 bg-[#0d1712] px-2 text-xs text-emerald-50"
-                >
-                  {BUYER_CATEGORY_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={buyerQualityWanted}
-                  onChange={(e) => setBuyerQualityWanted(e.target.value)}
-                  className="min-h-[42px] rounded-lg border border-emerald-900 bg-[#0d1712] px-2 text-xs text-emerald-50"
-                >
-                  <option value="Any">Any quality</option>
-                  <option value="Grade A">Grade A</option>
-                  <option value="Grade B">Grade B+</option>
-                  <option value="Grade C">Grade C+</option>
-                </select>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  value={buyerState}
-                  onChange={(e) => setBuyerState(e.target.value)}
-                  placeholder="State"
-                  className="min-h-[40px] rounded-lg border border-emerald-900 bg-[#0d1712] px-3 text-xs text-emerald-50"
-                />
-                <input
-                  value={buyerLga}
-                  onChange={(e) => setBuyerLga(e.target.value)}
-                  placeholder="LGA"
-                  className="min-h-[40px] rounded-lg border border-emerald-900 bg-[#0d1712] px-3 text-xs text-emerald-50"
-                />
-              </div>
-              <input
-                value={buyerAreasServed}
-                onChange={(e) => setBuyerAreasServed(e.target.value)}
-                placeholder="Areas served (e.g. Oyo, Ogun, Lagos)"
-                className="min-h-[40px] w-full rounded-lg border border-emerald-900 bg-[#0d1712] px-3 text-xs text-emerald-50"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  value={buyerCropsText}
-                  onChange={(e) => setBuyerCropsText(e.target.value)}
-                  placeholder="Crops (Maize, Rice)"
-                  className="min-h-[40px] rounded-lg border border-emerald-900 bg-[#0d1712] px-3 text-xs text-emerald-50"
-                />
-                <input
-                  value={buyerQtyNeeded}
-                  onChange={(e) => setBuyerQtyNeeded(e.target.value)}
-                  placeholder="Qty needed (50 bags)"
-                  className="min-h-[40px] rounded-lg border border-emerald-900 bg-[#0d1712] px-3 text-xs text-emerald-50"
-                />
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Method Tabs: Phone (main) | Email */}
-        <div className="grid grid-cols-2 gap-2">
+        {/* Role Selector */}
+        <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => {
-              setMethod("phone");
+              setRole("FARMER");
               setErrorMsg(null);
             }}
-            className={`inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border text-sm font-bold transition-colors ${
-              method === "phone"
+            className={`flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-xl border px-3 py-2.5 text-sm font-bold transition-colors ${
+              role === "FARMER"
                 ? "border-emerald-400 bg-emerald-500/20 text-emerald-100"
                 : "border-emerald-900 bg-[#070d0a] text-emerald-200/80 hover:border-emerald-700"
             }`}
           >
-            <Phone className="h-4 w-4 text-emerald-400" />
-            {c.phoneTab}
+            <Sprout className="h-5 w-5 text-emerald-400" />
+            <span>{c.iamFarmer}</span>
           </button>
           <button
             type="button"
             onClick={() => {
-              setMethod("email");
+              setRole("BUYER");
               setErrorMsg(null);
             }}
-            className={`inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border text-sm font-bold transition-colors ${
-              method === "email"
-                ? "border-emerald-400 bg-emerald-500/20 text-emerald-100"
+            className={`flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-xl border px-3 py-2.5 text-sm font-bold transition-colors ${
+              role === "BUYER"
+                ? "border-amber-400 bg-amber-500/20 text-amber-100"
                 : "border-emerald-900 bg-[#070d0a] text-emerald-200/80 hover:border-emerald-700"
             }`}
           >
-            <Mail className="h-4 w-4 text-emerald-400" />
-            {c.emailTab}
+            <Store className="h-5 w-5 text-amber-300" />
+            <span>{c.iamBuyer}</span>
           </button>
         </div>
 
-        {/* Error / Success banners */}
+        {/* Inline Error */}
         {errorMsg && (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-xl border border-red-500/50 bg-red-950/40 p-3 text-sm text-red-100"
+            className="flex items-start gap-2.5 rounded-xl border border-red-500/50 bg-red-950/40 p-3 text-sm font-semibold text-red-100"
           >
             <AlertTriangle className="h-5 w-5 shrink-0 text-red-300 mt-0.5" />
             <span>{errorMsg}</span>
           </div>
         )}
-        {infoMsg && (
-          <div
-            role="status"
-            className="flex items-start gap-2.5 rounded-xl border border-emerald-500/50 bg-emerald-950/50 p-3 text-sm text-emerald-100"
-          >
-            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-300 mt-0.5" />
-            <span>{infoMsg}</span>
-          </div>
-        )}
 
-        {/* PHONE SMS FLOW (Primary) */}
-        {method === "phone" && !confirmation && (
-          <form onSubmit={(e) => void handleSendSmsCode(e)} className="space-y-3">
-            <div>
-              <label className="block text-sm font-semibold text-emerald-100 mb-1">
-                {c.nameLabel}
-              </label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Musa Bello"
-                className="min-h-[48px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-4 text-base text-emerald-50 focus:border-emerald-400 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-emerald-100 mb-1">
-                {c.phoneLabel}
-              </label>
-              <input
-                type="tel"
-                required
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder={c.phonePlaceholder}
-                className="min-h-[48px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-4 text-base text-emerald-50 focus:border-emerald-400 focus:outline-none"
-              />
-            </div>
-
-            <label className="flex items-start gap-3 rounded-xl border border-emerald-900/80 bg-[#070d0a] p-3 text-sm cursor-pointer">
-              <input
-                type="checkbox"
-                checked={privacyTicked}
-                onChange={(e) => setPrivacyTicked(e.target.checked)}
-                className="mt-1 h-5 w-5 accent-emerald-500 shrink-0"
-              />
-              <span className="text-emerald-100/90">
-                {c.privacyAgreePrefix}{" "}
-                <button
-                  type="button"
-                  onClick={() => setPrivacyOpen(true)}
-                  className="font-bold text-emerald-300 underline"
-                >
-                  {c.privacyLink}
-                </button>
-              </span>
+        {/* Shared Name & Phone */}
+        <div className="space-y-3">
+          <div>
+            <label
+              htmlFor="bee-profile-name"
+              className="block text-sm font-bold text-emerald-100 mb-1"
+            >
+              {c.nameLabel} *
             </label>
+            <input
+              id="bee-profile-name"
+              type="text"
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (errorMsg) setErrorMsg(null);
+              }}
+              placeholder={c.namePlaceholder}
+              className="min-h-[48px] w-full rounded-xl border border-emerald-800 bg-[#070d0a] px-4 text-base text-emerald-50 focus:border-emerald-400 focus:outline-none"
+            />
+          </div>
 
-            <button
-              type="submit"
-              disabled={busy}
-              className="min-h-[52px] w-full rounded-xl bg-emerald-500 px-4 text-base font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+          <div>
+            <label
+              htmlFor="bee-profile-phone"
+              className="block text-sm font-semibold text-emerald-100 mb-1"
             >
-              {busy ? c.sendingCode : c.sendCodeBtn}
-            </button>
-          </form>
-        )}
+              {c.phoneLabel}{" "}
+              {role === "FARMER" && (
+                <span className="text-xs font-normal text-emerald-300/80">
+                  {c.phoneOptional}
+                </span>
+              )}
+            </label>
+            <input
+              id="bee-profile-phone"
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="+234 803 000 0000"
+              className="min-h-[48px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-4 text-base text-emerald-50 focus:border-emerald-400 focus:outline-none"
+            />
+          </div>
 
-        {method === "phone" && confirmation && (
-          <form onSubmit={(e) => void handleVerifyCode(e)} className="space-y-3">
-            <div>
-              <label className="block text-sm font-semibold text-emerald-100 mb-1">
-                {c.codeLabel}
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                required
-                value={smsCode}
-                onChange={(e) => setSmsCode(e.target.value.replace(/\D/g, ""))}
-                placeholder={c.codePlaceholder}
-                className="min-h-[52px] w-full rounded-xl border border-emerald-800 bg-[#070d0a] px-4 text-center font-mono text-xl tracking-[0.4em] text-emerald-50 focus:border-emerald-400 focus:outline-none"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={busy || smsCode.length < 6}
-              className="min-h-[52px] w-full rounded-xl bg-emerald-500 px-4 text-base font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
-            >
-              {c.verifyCodeBtn}
-            </button>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <button
-                type="button"
-                disabled={resendTimer > 0 || busy}
-                onClick={() => void handleSendSmsCode()}
-                className="font-semibold text-amber-300 underline disabled:opacity-50"
-              >
-                {resendTimer > 0 ? c.resendWait(resendTimer) : c.resendCodeBtn}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmation(null);
-                  setSmsCode("");
-                }}
-                className="text-emerald-300 underline"
-              >
-                {c.changeNumber}
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* EMAIL FLOW */}
-        {method === "email" && (
-          <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-3">
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-emerald-900 bg-[#070d0a] p-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setEmailMode("signin");
-                  setErrorMsg(null);
-                }}
-                className={`min-h-[40px] rounded-lg text-sm font-bold ${
-                  emailMode === "signin"
-                    ? "bg-emerald-900 text-emerald-100"
-                    : "text-emerald-300/70"
-                }`}
-              >
-                {c.signInMode}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setEmailMode("signup");
-                  setErrorMsg(null);
-                }}
-                className={`min-h-[40px] rounded-lg text-sm font-bold ${
-                  emailMode === "signup"
-                    ? "bg-emerald-900 text-emerald-100"
-                    : "text-emerald-300/70"
-                }`}
-              >
-                {c.createAccountMode}
-              </button>
-            </div>
-
-            {emailMode === "signup" && (
+          {/* Farmer Fields */}
+          {role === "FARMER" && (
+            <>
               <div>
-                <label className="block text-sm font-semibold text-emerald-100 mb-1">
-                  {c.nameLabel}
+                <label
+                  htmlFor="bee-farm-location"
+                  className="block text-sm font-semibold text-emerald-100 mb-1"
+                >
+                  {c.farmLocationLabel}
                 </label>
                 <input
+                  id="bee-farm-location"
                   type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Amina Yusuf"
+                  value={farmLocation}
+                  onChange={(e) => setFarmLocation(e.target.value)}
+                  placeholder="e.g. Akinyele, Oyo State"
                   className="min-h-[48px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-4 text-base text-emerald-50 focus:border-emerald-400 focus:outline-none"
                 />
               </div>
-            )}
 
-            <div>
-              <label className="block text-sm font-semibold text-emerald-100 mb-1">
-                {c.emailLabel}
-              </label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="min-h-[48px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-4 text-base text-emerald-50 focus:border-emerald-400 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-emerald-100 mb-1">
-                {c.passwordLabel}
-              </label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="min-h-[48px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-4 text-base text-emerald-50 focus:border-emerald-400 focus:outline-none"
-              />
-            </div>
-
-            {emailMode === "signup" && (
-              <label className="flex items-start gap-3 rounded-xl border border-emerald-900/80 bg-[#070d0a] p-3 text-sm cursor-pointer">
+              <label className="flex min-h-[50px] items-center gap-3 rounded-xl border border-emerald-800/80 bg-[#070d0a] px-4 py-3 text-sm font-semibold text-emerald-100 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={privacyTicked}
-                  onChange={(e) => setPrivacyTicked(e.target.checked)}
-                  className="mt-1 h-5 w-5 accent-emerald-500 shrink-0"
+                  checked={familyFarm}
+                  onChange={(e) => setFamilyFarm(e.target.checked)}
+                  className="h-5 w-5 accent-emerald-500 shrink-0"
                 />
-                <span className="text-emerald-100/90">
-                  {c.privacyAgreePrefix}{" "}
-                  <button
-                    type="button"
-                    onClick={() => setPrivacyOpen(true)}
-                    className="font-bold text-emerald-300 underline"
-                  >
-                    {c.privacyLink}
-                  </button>
-                </span>
+                <span>{c.familyFarmLabel}</span>
               </label>
-            )}
+            </>
+          )}
 
-            <button
-              type="submit"
-              disabled={busy}
-              className="min-h-[52px] w-full rounded-xl bg-emerald-500 px-4 text-base font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
-            >
-              {emailMode === "signup" ? c.createAccountBtn : c.signInBtn}
-            </button>
+          {/* Buyer Fields */}
+          {role === "BUYER" && (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-sm font-semibold text-emerald-100 mb-1">
+                  {c.businessNameLabel}
+                </label>
+                <input
+                  type="text"
+                  value={businessName}
+                  onChange={(e) => setBusinessName(e.target.value)}
+                  placeholder="e.g. Bodija Grain Traders"
+                  className="min-h-[48px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-4 text-base text-emerald-50 focus:border-emerald-400 focus:outline-none"
+                />
+              </div>
 
-            {emailMode === "signin" && (
-              <button
-                type="button"
-                onClick={() => void handleForgotPassword()}
-                className="block w-full text-center text-sm font-semibold text-amber-300 underline"
-              >
-                {c.forgotPassword}
-              </button>
-            )}
-          </form>
-        )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-semibold text-emerald-100 mb-1">
+                    {c.buyerTypeLabel}
+                  </label>
+                  <select
+                    value={buyerType}
+                    onChange={(e) => setBuyerType(e.target.value)}
+                    className="min-h-[48px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-sm text-emerald-50 focus:border-emerald-400 focus:outline-none"
+                  >
+                    {BUYER_CATEGORY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-emerald-100 mb-1">
+                    {c.buyerLocationLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value)}
+                    placeholder="e.g. Ibadan, Oyo"
+                    className="min-h-[48px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-3 text-sm text-emerald-50 focus:border-emerald-400 focus:outline-none"
+                  />
+                </div>
+              </div>
 
-        {/* Google Sign-In */}
+              <div>
+                <label className="block text-sm font-semibold text-emerald-100 mb-1">
+                  {c.areasServedLabel}
+                </label>
+                <input
+                  type="text"
+                  value={areasServed}
+                  onChange={(e) => setAreasServed(e.target.value)}
+                  placeholder="e.g. Oyo, Ogun, Lagos"
+                  className="min-h-[48px] w-full rounded-xl border border-emerald-900 bg-[#070d0a] px-4 text-sm text-emerald-50 focus:border-emerald-400 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="text-sm font-semibold text-emerald-100 mb-2">
+                  {c.cropsWantedLabel}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {CROP_CHOICES.map((crop) => (
+                    <button
+                      key={crop}
+                      type="button"
+                      onClick={() => toggleCrop(crop)}
+                      className={`min-h-[38px] rounded-xl border px-3 text-xs font-bold transition-colors ${
+                        cropsWanted.includes(crop)
+                          ? "border-amber-400 bg-amber-400 text-slate-950"
+                          : "border-emerald-800 bg-[#070d0a] text-emerald-200 hover:border-emerald-600"
+                      }`}
+                    >
+                      {crop}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* One Large Continue Button */}
         <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleGoogleSignIn()}
-          className="flex min-h-[50px] w-full items-center justify-center gap-2.5 rounded-xl border border-emerald-600/70 bg-[#070d0a] px-4 text-base font-bold text-emerald-100 hover:bg-emerald-950 disabled:opacity-60"
+          type="submit"
+          className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-base font-bold text-slate-950 hover:bg-emerald-400 active:scale-[0.99]"
         >
-          <ShieldCheck className="h-5 w-5 text-emerald-400" />
-          {c.googleBtn}
+          <span>{c.continueBtn}</span>
+          <ArrowRight className="h-5 w-5" />
         </button>
 
-        {/* Privacy link shortcut */}
-        <div className="text-center">
-          <button
-            type="button"
-            onClick={() => setPrivacyOpen(true)}
-            className="text-xs font-semibold text-emerald-300 underline"
-          >
-            {c.privacyLink}
-          </button>
-        </div>
-
         {/* Continue without account */}
-        <div className="rounded-xl border border-amber-500/40 bg-amber-950/20 p-4 space-y-2.5">
-          <button
-            type="button"
-            onClick={onContinueGuest}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/60 bg-amber-950/45 px-4 text-sm font-bold text-amber-100 hover:bg-amber-950/75"
-          >
-            {c.continueGuestBtn}
-            <ArrowRight className="h-4 w-4" />
-          </button>
-          <p className="text-xs leading-relaxed text-amber-100/90 text-center">
-            {c.guestNote}
-          </p>
+        <button
+          type="button"
+          onClick={handleGuest}
+          className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-700/80 bg-[#070d0a] px-4 text-sm font-bold text-emerald-100 hover:bg-emerald-950"
+        >
+          <span>{c.guestBtn}</span>
+        </button>
+
+        {/* Required on-device note */}
+        <div className="flex items-start gap-2.5 rounded-xl border border-emerald-900 bg-[#070d0a] p-3 text-xs leading-relaxed text-emerald-200/90">
+          <HardDrive className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" />
+          <span>{c.localOnlyNote}</span>
         </div>
-
-        {/* Invisible reCAPTCHA mount point */}
-        <div id={recaptchaContainerId} />
-      </div>
-
-      <PrivacyNoticeModal
-        open={privacyOpen}
-        language={language}
-        onClose={() => setPrivacyOpen(false)}
-      />
+      </form>
     </div>
   );
 }

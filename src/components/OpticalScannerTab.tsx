@@ -40,7 +40,11 @@ import type {
   ScanRecord,
   TeamWorker,
 } from "../types/bee";
-import { captureVideoFrame, prepareFileImage } from "../utils/imageHelper";
+import {
+  captureVideoFrame,
+  prepareFileImage,
+  svgDataUrlToJpeg,
+} from "../utils/imageHelper";
 import {
   FAMILY_SCAN_EXTRA_ALLOWANCE,
   WEEKLY_SCAN_LIMIT,
@@ -149,6 +153,13 @@ export function OpticalScannerTab({
   const [reportOpen, setReportOpen] = useState(false);
   const [reportNote, setReportNote] = useState("");
   const [reportSaved, setReportSaved] = useState(false);
+  const lastAttemptRef = useRef<{
+    imageBase64: string;
+    mimeType: string;
+    imageDataUrl: string;
+    sizeBytes?: number;
+    source: "camera" | "upload";
+  } | null>(null);
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -234,16 +245,19 @@ export function OpticalScannerTab({
       const prepared = captureVideoFrame(videoRef.current);
       setCapturedPreviewUrl(prepared.dataUrl);
       stopCamera();
-      await onAnalyzeImage({
+      const payload = {
         imageBase64: prepared.base64,
         mimeType: prepared.mimeType,
         imageDataUrl: prepared.dataUrl,
         sizeBytes: prepared.sizeBytes,
-        source: "camera",
-      });
+        source: "camera" as const,
+      };
+      lastAttemptRef.current = payload;
+      await onAnalyzeImage(payload);
     } catch (err) {
+      console.error("[BEE Camera Scan Error]", err);
       setCameraError(
-        err instanceof Error ? err.message : t.errCameraUnavailable
+        err instanceof Error ? err.message : "Could not capture photo from camera."
       );
     }
   };
@@ -257,18 +271,53 @@ export function OpticalScannerTab({
     try {
       const prepared = await prepareFileImage(file);
       setCapturedPreviewUrl(prepared.dataUrl);
-      await onAnalyzeImage({
+      const payload = {
         imageBase64: prepared.base64,
         mimeType: prepared.mimeType,
         imageDataUrl: prepared.dataUrl,
         sizeBytes: prepared.sizeBytes,
-        source: "upload",
-      });
+        source: "upload" as const,
+      };
+      lastAttemptRef.current = payload;
+      await onAnalyzeImage(payload);
     } catch (err) {
+      console.error("[BEE Upload Scan Error]", err);
       setCameraError(
-        err instanceof Error ? err.message : "Could not process selected image."
+        err instanceof Error ? err.message : "Could not read selected image."
       );
     }
+  };
+
+  const handleTestScan = async () => {
+    setCameraError(null);
+    onClearError();
+    if (cameraActive) stopCamera();
+    try {
+      const sample = DEMO_SAMPLES[0];
+      const prepared = await svgDataUrlToJpeg(sample.svgPreview);
+      setCapturedPreviewUrl(prepared.dataUrl);
+      const payload = {
+        imageBase64: prepared.base64,
+        mimeType: prepared.mimeType,
+        imageDataUrl: prepared.dataUrl,
+        sizeBytes: prepared.sizeBytes,
+        source: "upload" as const,
+      };
+      lastAttemptRef.current = payload;
+      await onAnalyzeImage(payload);
+    } catch (err) {
+      console.error("[BEE Test Scan Error]", err);
+      setCameraError(
+        err instanceof Error ? err.message : "Could not run test scan."
+      );
+    }
+  };
+
+  const handleRetryLast = async () => {
+    if (!lastAttemptRef.current) return;
+    setCameraError(null);
+    onClearError();
+    await onAnalyzeImage(lastAttemptRef.current);
   };
 
   const activePreview = activeScan?.imageDataUrl || capturedPreviewUrl || null;
@@ -339,50 +388,8 @@ export function OpticalScannerTab({
         </div>
       )}
 
-      {queuedScans.length > 0 && (
-        <div className="flex flex-col gap-3 rounded-xl border border-emerald-800/70 bg-[#0d1712] p-3.5 text-xs sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono font-semibold text-emerald-200 tabular-nums">
-              {queuedScans.length} {t.queuedScansLabel}
-            </span>
-            <span className="rounded bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300">
-              {isSyncingQueue ? t.syncingLabel : t.waitingForNetworkLabel}
-            </span>
-            {pauseSyncOnMobileData && isOnline && (
-              <span className="text-[11px] text-amber-200/80">
-                {t.pausedMobileDataMsg}
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onOpenStorage}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-800 bg-[#070d0a] px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-950 whitespace-nowrap"
-            >
-              {t.storageManagerBtn}
-            </button>
-            <button
-              type="button"
-              disabled={!isOnline || isSyncingQueue}
-              onClick={onSyncQueue}
-              className="inline-flex min-h-[38px] items-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 whitespace-nowrap"
-            >
-              {isSyncingQueue ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  {t.syncingLabel}
-                </>
-              ) : (
-                <>
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {t.syncQueueBtn}
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Saved on this phone — no waiting-for-network queue */}
+
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
         {/* Left Column: Capture Controls + Quick-Deck Samples */}
@@ -625,10 +632,23 @@ export function OpticalScannerTab({
           {(cameraError || scanError) && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/35 px-3.5 py-2.5 text-xs text-red-100"
+              className="space-y-2.5 rounded-lg border border-red-500/40 bg-red-950/35 px-3.5 py-3 text-xs text-red-100"
             >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-              <span>{cameraError || scanError}</span>
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                <span>{cameraError || scanError}</span>
+              </div>
+              {lastAttemptRef.current && (
+                <button
+                  type="button"
+                  disabled={isAnalyzing}
+                  onClick={() => void handleRetryLast()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-red-500 px-3.5 text-xs font-bold text-white hover:bg-red-400 disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Try again
+                </button>
+              )}
             </div>
           )}
 
@@ -692,6 +712,16 @@ export function OpticalScannerTab({
                 e.target.value = "";
               }}
             />
+
+            <button
+              type="button"
+              disabled={isAnalyzing}
+              onClick={() => void handleTestScan()}
+              className="sm:col-span-2 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-amber-400/70 bg-amber-950/35 px-4 py-2.5 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-950/65 disabled:opacity-50"
+            >
+              <FlaskConical className="h-4 w-4 shrink-0 text-amber-300" />
+              <span>Test scan (sample leaf)</span>
+            </button>
           </div>
 
           {/* Quick-Deck Demo Samples */}
